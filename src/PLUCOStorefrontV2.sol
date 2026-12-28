@@ -4,7 +4,6 @@ pragma solidity 0.8.26;
 import {ERC721} from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import {ERC721URIStorage} from "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol";
 import {ERC2981} from "@openzeppelin/contracts/token/common/ERC2981.sol";
-import {IERC2981} from "@openzeppelin/contracts/interfaces/IERC2981.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {EIP712} from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
@@ -110,7 +109,7 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
     error RangeOverlap();
     error RangeNotReserved();
     error VoucherExpired();
-    error VoucherInvalidated();
+    error VoucherIsInvalidated();
     error VoucherAlreadyUsed();
     error NonceAlreadyUsed();
     error InvalidSigner();
@@ -170,7 +169,7 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
     function reserve(Voucher calldata voucher, bytes calldata signature) external returns (uint256 rangeId) {
         bytes32 voucherHash = hashVoucher(voucher);
         if (block.timestamp > voucher.expiresAt) revert VoucherExpired();
-        if (invalidatedVouchers[voucherHash]) revert VoucherInvalidated();
+        if (invalidatedVouchers[voucherHash]) revert VoucherIsInvalidated();
         if (usedVouchers[voucherHash]) revert VoucherAlreadyUsed();
         if (usedNonces[voucher.nonce]) revert NonceAlreadyUsed();
         if (ECDSA.recover(_hashTypedDataV4(voucherHash), signature) != voucherSigner) revert InvalidSigner();
@@ -225,7 +224,7 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
 
         Range storage range = ranges[rangeId];
         if (rangeId == 0 || range.voucherHash == bytes32(0)) revert RangeNotReserved();
-        if (invalidatedVouchers[range.voucherHash]) revert VoucherInvalidated();
+        if (invalidatedVouchers[range.voucherHash]) revert VoucherIsInvalidated();
         if (block.timestamp > range.expiresAt) revert VoucherExpired();
         if (range.buyer != address(0) && msg.sender != range.buyer) revert NotVoucherBuyer();
         if (tokenId < range.start || tokenId > range.end) revert TokenOutOfRange();
@@ -296,7 +295,7 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
     function royaltyInfo(uint256 tokenId, uint256 salePrice)
         public
         view
-        override(IERC2981, ERC2981)
+        override(ERC2981)
         returns (address receiver, uint256 royaltyAmount)
     {
         address creator = tokenCreator[tokenId];
