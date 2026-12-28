@@ -199,7 +199,7 @@ contract PLUCOStorefrontV2Test is Test {
         hashes[0] = voucherHash;
         storefront.invalidateVouchers(hashes);
 
-        vm.expectRevert(PLUCOStorefrontV2.VoucherInvalidated.selector);
+        vm.expectRevert(PLUCOStorefrontV2.VoucherIsInvalidated.selector);
         storefront.reserve(voucher, sig);
     }
 
@@ -212,7 +212,7 @@ contract PLUCOStorefrontV2Test is Test {
 
         vm.deal(buyer, PRICE);
         vm.prank(buyer);
-        vm.expectRevert(PLUCOStorefrontV2.VoucherInvalidated.selector);
+        vm.expectRevert(PLUCOStorefrontV2.VoucherIsInvalidated.selector);
         storefront.mintOnPurchase{value: PRICE}(rangeId, 1, "ipfs://piece-1");
     }
 
