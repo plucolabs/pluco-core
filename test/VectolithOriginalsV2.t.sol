@@ -206,4 +206,86 @@ contract VectolithOriginalsV2Test is Test {
         vm.expectRevert(VectolithOriginalsV2.ZeroAddress.selector);
         collection.ownerMint(address(0), "ipfs://invalid");
     }
+
+    function test_RevertWhen_SoldOut() public {
+        address buyer2 = makeAddr("buyer2");
+        address buyer3 = makeAddr("buyer3");
+        vm.deal(buyer2, PRICE);
+        vm.deal(buyer3, PRICE);
+
+        vm.prank(buyer);
+        collection.mint{value: PRICE}("ipfs://piece-1");
+        vm.prank(buyer2);
+        collection.mint{value: PRICE}("ipfs://piece-2");
+        assertEq(collection.totalMinted(), 2);
+
+        vm.prank(buyer3);
+        vm.expectRevert(VectolithOriginalsV2.SoldOut.selector);
+        collection.mint{value: PRICE}("ipfs://piece-3");
+    }
+
+    function test_OwnerMintStopsAtSoldOut() public {
+        collection.ownerMint(buyer, "ipfs://piece-1");
+        collection.ownerMint(buyer, "ipfs://piece-2");
+        assertEq(collection.totalMinted(), 2);
+        vm.expectRevert(VectolithOriginalsV2.SoldOut.selector);
+        collection.ownerMint(buyer, "ipfs://piece-3");
+    }
+
+    function test_OwnerMintDoesNotUseWalletLimit() public {
+        collection.ownerMint(buyer, "ipfs://piece-1");
+        assertEq(collection.mintedBy(buyer), 0);
+        assertEq(collection.totalMinted(), 1);
+
+        vm.prank(buyer);
+        collection.mint{value: PRICE}("ipfs://piece-2");
+        assertEq(collection.mintedBy(buyer), 1);
+        assertEq(collection.totalMinted(), 2);
+    }
+
+    function test_RevertWhen_NonOwnerSetsSaleOpen() public {
+        vm.prank(buyer);
+        vm.expectRevert();
+        collection.setSaleOpen(false);
+    }
+
+    function test_SetFeeBpsAppliesToNextMint() public {
+        collection.setFeeBps(500);
+        assertEq(collection.feeBps(), 500);
+
+        vm.prank(buyer);
+        collection.mint{value: PRICE}("ipfs://piece-1");
+        assertEq(collection.credits(treasury), 0.05 ether);
+        assertEq(collection.proceedsBalance(), 0.95 ether);
+    }
+
+    function test_SetTreasuryRedirectsFutureFeeCredits() public {
+        address nextTreasury = makeAddr("nextTreasury");
+        collection.setTreasury(nextTreasury);
+        assertEq(collection.treasury(), nextTreasury);
+
+        vm.prank(buyer);
+        collection.mint{value: PRICE}("ipfs://piece-1");
+        assertEq(collection.credits(nextTreasury), 0.025 ether);
+        assertEq(collection.credits(treasury), 0);
+    }
+
+    function test_RevertWhen_WithdrawingWithNoCredit() public {
+        vm.prank(buyer);
+        vm.expectRevert(VectolithOriginalsV2.NothingToWithdraw.selector);
+        collection.withdraw();
+    }
+
+    function test_RevertWhen_WithdrawingZeroProceeds() public {
+        vm.expectRevert(VectolithOriginalsV2.NothingToWithdraw.selector);
+        collection.withdrawProceeds(payable(artist));
+    }
+
+    function test_SetDefaultRoyaltyUpdatesReceiverAndAmount() public {
+        address newReceiver = makeAddr("newReceiver");
+        collection.setDefaultRoyalty(newReceiver, 1_000);
+        (address receiver, uint256 royalty) = IERC2981(address(collection)).royaltyInfo(1, PRICE);
+        assertEq(receiver, newReceiver);
+        assertEq(royalty, 0.1 ether);
+    }
 }

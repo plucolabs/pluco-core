@@ -15,6 +15,16 @@ contract PLUCOStorefrontV2Test is Test {
 
     PLUCOStorefrontV2 internal storefront;
 
+    event RangeReserved(
+        uint256 indexed rangeId,
+        bytes32 indexed voucherHash,
+        address indexed creator,
+        uint256 rangeStart,
+        uint256 rangeEnd,
+        uint256 price,
+        uint64 expiresAt
+    );
+
     address internal signer;
     address internal treasury = makeAddr("treasury");
     address internal creator = makeAddr("creator");
@@ -306,5 +316,169 @@ contract PLUCOStorefrontV2Test is Test {
     function test_SupportsERC721AndRoyaltyInterfaces() public view {
         assertTrue(storefront.supportsInterface(0x80ac58cd));
         assertTrue(storefront.supportsInterface(0x2a55205a));
+    }
+
+    function test_ReserveRejectsZeroCreator() public {
+        PLUCOStorefrontV2.Voucher memory voucher = _voucher(address(0), 1, 3, 1);
+        bytes memory sig = _sign(voucher, SIGNER_PK);
+        vm.expectRevert(PLUCOStorefrontV2.ZeroAddress.selector);
+        storefront.reserve(voucher, sig);
+    }
+
+    function test_ReserveRejectsZeroPrice() public {
+        PLUCOStorefrontV2.Voucher memory voucher = _voucher(creator, 1, 3, 1);
+        voucher.price = 0;
+        bytes memory sig = _sign(voucher, SIGNER_PK);
+        vm.expectRevert(PLUCOStorefrontV2.BadPrice.selector);
+        storefront.reserve(voucher, sig);
+    }
+
+    function test_ReserveRejectsBadRanges() public {
+        PLUCOStorefrontV2.Voucher memory zeroStart = _voucher(creator, 0, 2, 1);
+        bytes memory zeroSig = _sign(zeroStart, SIGNER_PK);
+        vm.expectRevert(PLUCOStorefrontV2.BadRange.selector);
+        storefront.reserve(zeroStart, zeroSig);
+
+        PLUCOStorefrontV2.Voucher memory inverted = _voucher(creator, 3, 2, 2);
+        bytes memory invertedSig = _sign(inverted, SIGNER_PK);
+        vm.expectRevert(PLUCOStorefrontV2.BadRange.selector);
+        storefront.reserve(inverted, invertedSig);
+    }
+
+    function test_ReserveRejectsRangeTooLarge() public {
+        PLUCOStorefrontV2.Voucher memory voucher = _voucher(creator, 1, MAX_RANGE + 1, 1);
+        bytes memory sig = _sign(voucher, SIGNER_PK);
+        vm.expectRevert(PLUCOStorefrontV2.RangeTooLarge.selector);
+        storefront.reserve(voucher, sig);
+    }
+
+    function test_ReserveEmitsRangeReserved() public {
+        PLUCOStorefrontV2.Voucher memory voucher = _voucher(creator, 1, 3, 1);
+        bytes memory sig = _sign(voucher, SIGNER_PK);
+        bytes32 voucherHash = storefront.hashVoucher(voucher);
+        vm.expectEmit(true, true, true, true, address(storefront));
+        emit RangeReserved(1, voucherHash, creator, 1, 3, PRICE, voucher.expiresAt);
+        storefront.reserve(voucher, sig);
+    }
+
+    function test_BuyerRestrictedVoucherAllowsBuyer() public {
+        PLUCOStorefrontV2.Voucher memory voucher = _voucher(creator, 1, 3, 1);
+        voucher.buyer = buyer;
+        bytes memory sig = _sign(voucher, SIGNER_PK);
+        uint256 rangeId = storefront.reserve(voucher, sig);
+
+        vm.deal(buyer, PRICE);
+        vm.prank(buyer);
+        storefront.mintOnPurchase{value: PRICE}(rangeId, 1, "ipfs://piece-1");
+        assertEq(storefront.ownerOf(1), buyer);
+    }
+
+    function test_MintOnZeroFeeBpsCreditsCreatorInFull() public {
+        PLUCOStorefrontV2 zeroFee = new PLUCOStorefrontV2(
+            "Zero Fee",
+            "ZERO",
+            address(this),
+            signer,
+            treasury,
+            0,
+            0,
+            MAX_SUPPLY,
+            MAX_RANGE
+        );
+        PLUCOStorefrontV2.Voucher memory voucher = _voucher(creator, 1, 2, 1);
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19\x01", zeroFee.domainSeparator(), zeroFee.hashVoucher(voucher))
+        );
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(SIGNER_PK, digest);
+        uint256 rangeId = zeroFee.reserve(voucher, abi.encodePacked(r, s, v));
+
+        vm.deal(buyer, PRICE);
+        vm.prank(buyer);
+        zeroFee.mintOnPurchase{value: PRICE}(rangeId, 1, "ipfs://piece-1");
+        assertEq(zeroFee.credits(treasury), 0);
+        assertEq(zeroFee.credits(creator), PRICE);
+        (address receiver, uint256 royalty) = zeroFee.royaltyInfo(1, 1 ether);
+        assertEq(receiver, creator);
+        assertEq(royalty, 0);
+    }
+
+    function test_WithdrawWithNoCreditReverts() public {
+        vm.prank(other);
+        vm.expectRevert(PLUCOStorefrontV2.NothingToWithdraw.selector);
+        storefront.withdraw();
+    }
+
+    function test_MintUnreservedRangeReverts() public {
+        vm.deal(buyer, PRICE);
+        vm.prank(buyer);
+        vm.expectRevert(PLUCOStorefrontV2.RangeNotReserved.selector);
+        storefront.mintOnPurchase{value: PRICE}(1, 1, "ipfs://piece-1");
+    }
+
+    function test_OwnerSettersValidateAndUpdate() public {
+        storefront.setVoucherSigner(other);
+        assertEq(storefront.voucherSigner(), other);
+        storefront.setTreasury(other);
+        assertEq(storefront.treasury(), other);
+        storefront.setFeeBps(1_000);
+        assertEq(storefront.feeBps(), 1_000);
+        storefront.setRoyaltyBps(2_000);
+        assertEq(storefront.royaltyBps(), 2_000);
+
+        vm.expectRevert(PLUCOStorefrontV2.ZeroAddress.selector);
+        storefront.setVoucherSigner(address(0));
+        vm.expectRevert(PLUCOStorefrontV2.ZeroAddress.selector);
+        storefront.setTreasury(address(0));
+        vm.expectRevert(PLUCOStorefrontV2.FeeTooHigh.selector);
+        storefront.setFeeBps(1_001);
+        vm.expectRevert(PLUCOStorefrontV2.RoyaltyTooHigh.selector);
+        storefront.setRoyaltyBps(2_001);
+    }
+
+    function test_NonOwnerCannotChangeSettings() public {
+        vm.prank(other);
+        vm.expectRevert();
+        storefront.setFeeBps(1);
+        vm.prank(other);
+        vm.expectRevert();
+        storefront.setVoucherSigner(other);
+        vm.prank(other);
+        vm.expectRevert();
+        storefront.invalidateVouchers(new bytes32[](0));
+    }
+
+    function test_InvalidateVouchersIsIdempotent() public {
+        bytes32[] memory hashes = new bytes32[](1);
+        hashes[0] = keccak256("voucher");
+        storefront.invalidateVouchers(hashes);
+        storefront.invalidateVouchers(hashes);
+        assertTrue(storefront.invalidatedVouchers(hashes[0]));
+    }
+
+    function test_RoyaltyInfoFallsBackToOwnerWithoutCreator() public view {
+        (address receiver, uint256 royalty) = storefront.royaltyInfo(99, 1 ether);
+        assertEq(receiver, address(this));
+        assertEq(royalty, (1 ether * ROYALTY_BPS) / 10_000);
+    }
+
+    function test_RoyaltyInfoUsesRangeCreatorBeforeMint() public {
+        _reserveDefault(1);
+        (address receiver, uint256 royalty) = storefront.royaltyInfo(2, 1 ether);
+        assertEq(receiver, creator);
+        assertEq(royalty, (1 ether * ROYALTY_BPS) / 10_000);
+    }
+
+    function test_RoyaltyInfoStaysWithCreatorAfterTransfer() public {
+        (uint256 rangeId, ) = _reserveDefault(1);
+        vm.deal(buyer, PRICE);
+        vm.prank(buyer);
+        storefront.mintOnPurchase{value: PRICE}(rangeId, 1, "ipfs://piece-1");
+
+        vm.prank(buyer);
+        storefront.transferFrom(buyer, other, 1);
+        assertEq(storefront.ownerOf(1), other);
+
+        (address receiver, ) = storefront.royaltyInfo(1, 1 ether);
+        assertEq(receiver, creator);
     }
 }

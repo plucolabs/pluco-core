@@ -38,6 +38,13 @@ contract RegistryV2WrongInterfaceCollection {
     function owner() external view returns (address) { return msg.sender; }
 }
 
+contract RegistryV2NotERC721Collection {
+    function supportsInterface(bytes4 id) external pure returns (bool) {
+        return id == 0x01ffc9a7;
+    }
+    function owner() external pure returns (address) { return address(0); }
+}
+
 contract VectolithRegistryV2Test is Test {
     VectolithRegistryV2 internal registry;
     address internal controller = makeAddr("controller");
@@ -179,5 +186,57 @@ contract VectolithRegistryV2Test is Test {
         assertEq(items[0].collection, address(second));
         assertEq(items[1].collection, address(collection));
         assertEq(registry.page(type(uint256).max, 10).length, 0);
+    }
+
+    function test_PageRespectsLimit() public {
+        _register();
+        RegistryV2OwnableCollection second = new RegistryV2OwnableCollection(controller);
+        vm.prank(controller);
+        registry.register(address(second), "Second", "Art", "");
+
+        VectolithRegistryV2.Collection[] memory firstPage = registry.page(0, 1);
+        assertEq(firstPage.length, 1);
+        assertEq(firstPage[0].collection, address(second));
+
+        VectolithRegistryV2.Collection[] memory secondPage = registry.page(1, 1);
+        assertEq(secondPage.length, 1);
+        assertEq(secondPage[0].collection, address(collection));
+    }
+
+    function test_RejectsEmptyName() public {
+        vm.prank(controller);
+        vm.expectRevert(VectolithRegistryV2.EmptyName.selector);
+        registry.register(address(collection), "", "Art", "");
+    }
+
+    function test_RejectsCollectionWithoutERC721Interface() public {
+        RegistryV2NotERC721Collection notNft = new RegistryV2NotERC721Collection();
+        vm.prank(stranger);
+        vm.expectRevert(VectolithRegistryV2.NotERC721.selector);
+        registry.register(address(notNft), "Not NFT", "Art", "");
+    }
+
+    function test_RegistryOwnerCanChangeStatus() public {
+        _register();
+        registry.setActive(address(collection), false);
+        assertFalse(registry.isActive(address(collection)));
+        registry.setActive(address(collection), true);
+        assertTrue(registry.isActive(address(collection)));
+    }
+
+    function test_ForceDelistIsOwnerOnly() public {
+        _register();
+        vm.prank(stranger);
+        vm.expectRevert();
+        registry.forceDelist(address(collection));
+    }
+
+    function test_SyncControllerIsNoOpWhenControllerUnchanged() public {
+        _register();
+        vm.prank(controller);
+        address synced = registry.syncController(address(collection));
+        assertEq(synced, controller);
+        assertEq(registry.controllerOf(address(collection)), controller);
+        assertEq(registry.collectionsByController(controller).length, 1);
     }
 }
