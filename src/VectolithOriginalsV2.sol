@@ -81,6 +81,7 @@ contract VectolithOriginalsV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Ree
         _setDefaultRoyalty(royaltyReceiver_, 750);
     }
 
+    /// @notice Public mint while the sale is open and supply remains; pays mintPrice.
     function mint(string calldata uri) external payable nonReentrant returns (uint256 tokenId) {
         if (!saleOpen) revert SaleClosed();
         if (totalMinted >= maxSupply) revert SoldOut();
@@ -101,6 +102,7 @@ contract VectolithOriginalsV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Ree
         proceedsBalance += mintPrice - fee;
     }
 
+    /// @notice Mint directly to `to` without payment or wallet limit (owner only).
     function ownerMint(address to, string calldata uri) external onlyOwner returns (uint256 tokenId) {
         if (to == address(0)) revert ZeroAddress();
         if (totalMinted >= maxSupply) revert SoldOut();
@@ -111,11 +113,13 @@ contract VectolithOriginalsV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Ree
         emit ArtMinted(to, tokenId, uri);
     }
 
+    /// @notice Open or close the public mint (owner only).
     function setSaleOpen(bool open) external onlyOwner {
         saleOpen = open;
         emit SaleToggled(open);
     }
 
+    /// @notice Commit the provenance hash once; later calls revert (owner only).
     function setProvenance(string calldata provenanceHash) external onlyOwner {
         if (provenanceFrozen) revert ProvenanceAlreadyCommitted();
         if (bytes(provenanceHash).length == 0) revert EmptyProvenance();
@@ -124,22 +128,26 @@ contract VectolithOriginalsV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Ree
         emit ProvenanceCommitted(provenanceHash);
     }
 
+    /// @notice Update the EIP-2981 default royalty (owner only).
     function setDefaultRoyalty(address receiver, uint96 feeNumerator) external onlyOwner {
         _setDefaultRoyalty(receiver, feeNumerator);
     }
 
+    /// @notice Update the fee treasury address (owner only).
     function setTreasury(address treasury_) external onlyOwner {
         if (treasury_ == address(0)) revert ZeroAddress();
         treasury = treasury_;
         emit TreasurySet(treasury_);
     }
 
+    /// @notice Update the protocol fee in basis points, capped at 1_000 (owner only).
     function setFeeBps(uint96 feeBps_) external onlyOwner {
         if (feeBps_ > 1_000) revert FeeTooHigh();
         feeBps = feeBps_;
         emit FeeSet(feeBps_);
     }
 
+    /// @notice Withdraw the caller's accrued protocol fee credits.
     function withdraw() external nonReentrant {
         uint256 amount = credits[msg.sender];
         if (amount == 0) revert NothingToWithdraw();
@@ -150,6 +158,7 @@ contract VectolithOriginalsV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Ree
         emit Withdrawn(msg.sender, amount);
     }
 
+    /// @notice Withdraw accrued primary-mint proceeds to `recipient` (owner only).
     function withdrawProceeds(address payable recipient) external onlyOwner nonReentrant {
         if (recipient == address(0)) revert ZeroAddress();
         uint256 amount = proceedsBalance;

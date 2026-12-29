@@ -146,6 +146,7 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
         maxRangeSize = maxRangeSize_;
     }
 
+    /// @notice EIP-712 struct hash of a voucher.
     function hashVoucher(Voucher calldata voucher) public pure returns (bytes32) {
         return keccak256(
             abi.encode(
@@ -161,11 +162,15 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
         );
     }
 
+    /// @notice EIP-712 domain separator of this storefront.
     function domainSeparator() external view returns (bytes32) {
         return _domainSeparatorV4();
     }
 
     /// @notice Reserve the token range authorised by a signed voucher.
+    /// @param voucher Signed voucher fields; its hash and nonce are consumed once.
+    /// @param signature EIP-712 signature of the voucher by the current voucherSigner.
+    /// @return rangeId Id of the newly reserved range.
     function reserve(Voucher calldata voucher, bytes calldata signature) external returns (uint256 rangeId) {
         bytes32 voucherHash = hashVoucher(voucher);
         if (block.timestamp > voucher.expiresAt) revert VoucherExpired();
@@ -214,6 +219,10 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
     }
 
     /// @notice Mint one token from a reserved range on purchase.
+    /// @param rangeId Reserved range to mint from.
+    /// @param tokenId Token id inside the range to mint.
+    /// @param tokenURI_ Metadata URI for the token.
+    /// @return The minted token id.
     function mintOnPurchase(uint256 rangeId, uint256 tokenId, string calldata tokenURI_)
         external
         payable
@@ -249,6 +258,8 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
         emit VoucherRedeemed(range.voucherHash, rangeId, tokenId, msg.sender, range.creator, range.price, fee);
     }
 
+    /// @notice Invalidate voucher hashes; blocks future reserve and further mints from reserved ranges.
+    /// @param voucherHashes Voucher struct hashes to invalidate.
     function invalidateVouchers(bytes32[] calldata voucherHashes) external onlyOwner {
         for (uint256 i = 0; i < voucherHashes.length; ++i) {
             bytes32 voucherHash = voucherHashes[i];
@@ -259,6 +270,7 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
         }
     }
 
+    /// @notice Withdraw the caller's accrued sale proceeds and fees.
     function withdraw() external nonReentrant {
         uint256 amount = credits[msg.sender];
         if (amount == 0) revert NothingToWithdraw();
@@ -268,30 +280,35 @@ contract PLUCOStorefrontV2 is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentr
         emit Withdrawn(msg.sender, amount);
     }
 
+    /// @notice Update the address allowed to sign vouchers (owner only).
     function setVoucherSigner(address voucherSigner_) external onlyOwner {
         if (voucherSigner_ == address(0)) revert ZeroAddress();
         voucherSigner = voucherSigner_;
         emit VoucherSignerSet(voucherSigner_);
     }
 
+    /// @notice Update the treasury receiving protocol fees (owner only).
     function setTreasury(address treasury_) external onlyOwner {
         if (treasury_ == address(0)) revert ZeroAddress();
         treasury = treasury_;
         emit TreasurySet(treasury_);
     }
 
+    /// @notice Update the protocol fee in basis points, capped at 1_000 (owner only).
     function setFeeBps(uint96 feeBps_) external onlyOwner {
         if (feeBps_ > 1_000) revert FeeTooHigh();
         feeBps = feeBps_;
         emit FeeSet(feeBps_);
     }
 
+    /// @notice Update the EIP-2981 royalty in basis points, capped at 2_000 (owner only).
     function setRoyaltyBps(uint96 royaltyBps_) external onlyOwner {
         if (royaltyBps_ > 2_000) revert RoyaltyTooHigh();
         royaltyBps = royaltyBps_;
         emit RoyaltySet(royaltyBps_);
     }
 
+    /// @notice EIP-2981 royalty receiver and amount for a sale of `tokenId` at `salePrice`.
     function royaltyInfo(uint256 tokenId, uint256 salePrice)
         public
         view

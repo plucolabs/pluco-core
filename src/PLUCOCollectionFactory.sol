@@ -20,6 +20,12 @@ contract PLUCOCollectionFactory {
 
     error EmptyName();
 
+    /// @notice Deploy a PLUCOCollection owned by msg.sender with token 1 minted to them.
+    /// @param name_ Collection name.
+    /// @param symbol_ Collection symbol.
+    /// @param royaltyBps_ EIP-2981 royalty in basis points, capped at 2000.
+    /// @param firstTokenURI_ Metadata URI for token 1 (must be non-empty).
+    /// @return collection Address of the created collection.
     function create(
         string calldata name_,
         string calldata symbol_,
@@ -37,10 +43,12 @@ contract PLUCOCollectionFactory {
         emit CollectionCreated(collection, msg.sender, name_, symbol_);
     }
 
+    /// @notice Total number of collections created by this factory.
     function collectionCount() external view returns (uint256) {
         return collections.length;
     }
 
+    /// @notice Collections created by `creator`, in creation order.
     function collectionsByCreator(address creator) external view returns (address[] memory) {
         return _byCreator[creator];
     }

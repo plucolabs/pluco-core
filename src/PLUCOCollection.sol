@@ -67,15 +67,18 @@ contract PLUCOCollection is ERC721, ERC721URIStorage, ERC2981, Ownable {
         return _contractURI;
     }
 
+    /// @notice Set the collection-level metadata URI (owner only).
     function setContractURI(string calldata uri) external onlyOwner {
         _contractURI = uri;
         emit ContractURIUpdated(uri);
     }
 
+    /// @notice Token metadata URI for `tokenId`.
     function tokenURI(uint256 tokenId) public view override(ERC721, ERC721URIStorage) returns (string memory) {
         return super.tokenURI(tokenId);
     }
 
+    /// @notice ERC-165 interface support (ERC-721, metadata and ERC-2981).
     function supportsInterface(bytes4 interfaceId)
         public
         view

@@ -37,3 +37,7 @@ Compiler: solc 0.8.26, evmVersion cancun, optimizer 200 runs.
 - `scripts/verify-base-deployment.sh` — checks the V1 Base deployment manifest in `art/deployments/base.json` against Base chain state and runtime bytecode.
 - `scripts/verify-unified-marketplace.sh` — checks the unified marketplace deployment manifest against Base state and runtime bytecode.
 - `scripts/verify-runtime-bytecode.py` — compares deployed runtime bytecode with a Foundry artifact; unit tests live in `scripts/test_verify_runtime_bytecode.py`.
+
+## Licence
+
+MIT
