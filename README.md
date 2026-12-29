@@ -17,6 +17,7 @@ Core PLUCO smart contracts on Base: the registry, the originals marketplace, the
 | `PLUCOUSDCMarketplace.sol` | USDC (6 decimals) settlement successor for listings, offers, refunds and fees. |
 | `VectolithOriginals.sol` / `VectolithOriginalsV2.sol` | Reference 1-of-1 collection with immutable supply and provenance. |
 | `PLUCOCollection.sol` / `PLUCOCollectionFactory.sol` | Fixed-cap (200) ERC-721 collection with creator mint and EIP-2981 royalties. |
+| `PLUCOOwnerMinter.sol` | Owner-only batch minter over an existing `PLUCOCollection`: mints a quantity to a recipient, no fees, no vouchers. |
 | `VectolithCreatorAttestationV2.sol` | Opt-in EIP-712 signed-claim prototype. |
 | `PLUCOStorefrontV2.sol` | Draft storefront: EIP-712 vouchers reserve token ranges; mint on purchase with fee split; EIP-2981; voucher invalidation. |
 
