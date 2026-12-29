@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   forge:
     runs-on: ubuntu-latest
@@ -16,6 +20,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: foundry-rs/foundry-toolchain@v1
+      - uses: actions/cache@v4
+        with:
+          path: ~/.svm
+          key: ${{ runner.os }}-svm-0.8.26
+      - name: Check helper scripts
+        run: |
+          bash -n scripts/verify-base-deployment.sh
+          bash -n scripts/verify-unified-marketplace.sh
+          python3 -m unittest discover -s scripts -p "test_*.py"
       - name: Install dependencies
         run: |
           forge install foundry-rs/forge-std@v1.17.0 --no-commit

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CONTRACT_DIR="$ROOT_DIR/contracts"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONTRACT_DIR="$ROOT_DIR"
 MANIFEST="$CONTRACT_DIR/art/deployments/unified-marketplace-base.json"
 RPC_URL="${BASE_RPC_URL:-https://mainnet.base.org}"
 
@@ -34,7 +34,7 @@ actual_block="$(cast to-dec "$(jq -er '.blockNumber' <<<"$receipt")")"
 
 code="$(cast code "$address" --rpc-url "$RPC_URL")"
 [[ "$code" != "0x" ]] || { echo "No runtime code at $address." >&2; exit 1; }
-python3 "$ROOT_DIR/contracts/scripts/verify-runtime-bytecode.py" \
+python3 "$ROOT_DIR/scripts/verify-runtime-bytecode.py" \
   "$CONTRACT_DIR/out/PLUCOMarketplace.sol/PLUCOMarketplace.json" "$code" "PLUCOMarketplace"
 
 assert_equal() {
