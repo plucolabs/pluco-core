@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: foundry-rs/foundry-toolchain@v1
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.svm
           key: ${{ runner.os }}-svm-0.8.26
