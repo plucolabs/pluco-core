@@ -2,7 +2,9 @@
 
 Shared TypeScript types for the Pluco contract system, with no runtime code
 and no dependencies (it does not depend on viem; `Hex`, `Address` and `Hash`
-are the same `` `0x${string}` `` types viem uses, so values assign both ways).
+are the same `` `0x${string}` `` types viem uses, and `TransactionReceipt`,
+`Log` and `TransactionType` are structurally identical to viem's, so values
+assign both ways).
 
 Lives in `pluco-core/packages/types` so contract-derived types change in the
 same commit as the contracts they describe.
@@ -10,9 +12,9 @@ same commit as the contracts they describe.
 | Module | Types | Source |
 | --- | --- | --- |
 | `hex` | `Hex`, `Address`, `Hash` | viem-compatible hex primitives |
-| `storefront` | `Voucher`, `Range`, `RoyaltyInfo`, `ReserveArgs`, `MintOnPurchaseArgs`, `TxResult`, `StorefrontClient` | Contract-derived: `src/PlucoStorefront.sol`, `src/libraries/PlucoVoucherLib.sol` |
+| `storefront` | `Voucher`, `NormalizedVoucher`, `Range`, `RoyaltyInfo`, `ReserveArgs`, `MintOnPurchaseArgs`, `WriteOptions`, `TransactionType`, `Log`, `TransactionReceipt`, `TxResult`, `StorefrontClient` | Contract-derived: `src/PlucoStorefront.sol`, `src/libraries/PlucoVoucherLib.sol`; mirrors `pluco-sdk/src/types.ts` and `StorefrontClient` in `pluco-sdk/src/storefront.ts` |
 | `chain` | `ChainConfig` | Contract-derived address book (registry, marketplace, factory, attestation, storefront) |
-| `indexer` | `RangeRecord`, `TransferRecord`, `MintRecord`, `SaleRecord`, `Piece`, `Listing` | Contract-event-derived; mirrors `pluco-indexer/src/types.ts` |
+| `indexer` | `RangeRecord`, `TransferRecord`, `MintRecord`, `SaleRecord`, `Piece`, `Listing`, `Repository`, `MarketListingRecord`, `MarketOfferStatus`, `MarketOfferRecord`, `MarketSaleRecord`, `ContractEventRecord` | Contract-event-derived; mirrors `pluco-indexer/src/types.ts` |
 | `market` | `Trait`, `ItemSource`, `MarketItem`, `CollectionSummary`, `ActivityEvent`, `Offer`, `SortKey`, `StatusFilter`, `FilterState` | App-owned mirror — delete the app copy on integration |
 | `stats` | `CollectionActivityStats`, `ProtocolEarnings` | App-owned mirror — delete the app copy on integration |
 | `index-cache` | `IndexedEvent`, `IndexCache`, `CompletenessOptions`, `LifetimeFreshness`, `LifetimeStats` | App-owned mirror — delete the app copy on integration |
