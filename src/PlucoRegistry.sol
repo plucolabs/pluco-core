@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
+import { IPlucoRegistry } from "./interfaces/IPlucoRegistry.sol";
+
+/// @dev Minimal ownership interface used for collection-artist verification.
+interface ICollectionOwner {
+    function owner() external view returns (address);
+}
+
+/**
+ * @title PlucoRegistry
+ * @notice The open index of Pluco collections: who the artist is, what the
+ *         collection is, and whether it is currently shown. Marketplaces,
+ *         galleries and indexers read from this one contract.
+ *
+ *         Registration requires proof of control: the caller (or, for
+ *         `registerFor`, the named artist) must be the collection's current
+ *         `owner()`, and the collection must answer ERC-721 + ERC-721Metadata
+ *         interface checks strictly. Ownerless collections are rejected rather
+ *         than attributed to whoever registered them first.
+ *
+ *         Authorized registrars (the {PlucoFactory}) may register a collection
+ *         for its artist atomically at deploy time via `registerFor`; the
+ *         artist-ownership check is identical.
+ */
+contract PlucoRegistry is Ownable, IPlucoRegistry {
+    bytes4 private constant ERC721_INTERFACE_ID = 0x80ac58cd;
+    bytes4 private constant ERC721_METADATA_INTERFACE_ID = 0x5b5e139f;
+
+    struct Collection {
+        address collection;
+        address artist;
+        string name;
+        string category;
+        string metadataURI;
+        uint64 registeredAt;
+        bool active;
+    }
+
+    mapping(address => Collection) private _collections;
+    address[] private _all;
+    mapping(address => address[]) private _byArtist;
+
+    /// @notice Contracts allowed to call `registerFor` (e.g. PlucoFactory).
+    mapping(address => bool) public registrars;
+
+    event CollectionRegistered(address indexed collection, address indexed artist, string name, string category);
+    event CollectionStatusChanged(address indexed collection, bool active);
+    event CollectionMetadataUpdated(address indexed collection, string metadataURI);
+    event CollectionArtistChanged(
+        address indexed collection, address indexed previousArtist, address indexed newArtist
+    );
+    event RegistrarSet(address indexed registrar, bool authorized);
+
+    error ZeroAddress();
+    error NotContract();
+    error NotERC721();
+    error NotERC721Metadata();
+    error InvalidOwnershipResponse();
+    error ArtistOnly();
+    error NotRegistrar();
+    error AlreadyRegistered(address collection);
+    error NotFound(address collection);
+    error EmptyName();
+
+    constructor(address owner_) Ownable(owner_) { }
+
+    /// @notice Authorize or revoke a registrar contract (registry owner only).
+    function setRegistrar(address registrar, bool authorized) external onlyOwner {
+        if (registrar == address(0)) revert ZeroAddress();
+        registrars[registrar] = authorized;
+        emit RegistrarSet(registrar, authorized);
+    }
+
+    /// @notice Register a collection only when the caller is its current owner().
+    function register(address collection, string calldata name, string calldata category, string calldata metadataURI)
+        external
+        returns (bool)
+    {
+        return _register(collection, msg.sender, name, category, metadataURI);
+    }
+
+    /// @notice Register `collection` for `artist` (authorized registrars only).
+    /// @dev `artist` must be the collection's current owner, exactly as in `register`.
+    function registerFor(
+        address collection,
+        address artist,
+        string calldata name,
+        string calldata category,
+        string calldata metadataURI
+    ) external returns (bool) {
+        if (!registrars[msg.sender]) revert NotRegistrar();
+        return _register(collection, artist, name, category, metadataURI);
+    }
+
+    function _register(
+        address collection,
+        address artist,
+        string calldata name,
+        string calldata category,
+        string calldata metadataURI
+    ) private returns (bool) {
+        if (collection == address(0) || artist == address(0)) revert ZeroAddress();
+        if (collection.code.length == 0) revert NotContract();
+        if (_collections[collection].collection != address(0)) revert AlreadyRegistered(collection);
+        if (bytes(name).length == 0) revert EmptyName();
+
+        _requireInterface(collection, ERC721_INTERFACE_ID, NotERC721.selector);
+        _requireInterface(collection, ERC721_METADATA_INTERFACE_ID, NotERC721Metadata.selector);
+
+        if (_currentOwner(collection) != artist) revert ArtistOnly();
+
+        _collections[collection] = Collection({
+            collection: collection,
+            artist: artist,
+            name: name,
+            category: category,
+            metadataURI: metadataURI,
+            registeredAt: uint64(block.timestamp),
+            active: true
+        });
+        _all.push(collection);
+        _byArtist[artist].push(collection);
+
+        emit CollectionRegistered(collection, artist, name, category);
+        return true;
+    }
+
+    /// @notice Synchronize the recorded artist after collection ownership changes.
+    /// @dev The caller must be the collection's live owner; a previous owner cannot
+    ///      retain registry privileges because the snapshot has not been synced.
+    function syncArtist(address collection) external returns (address artist) {
+        Collection storage item = _collections[collection];
+        if (item.collection == address(0)) revert NotFound(collection);
+        artist = _currentOwner(collection);
+        if (artist != msg.sender) revert ArtistOnly();
+        address previous = item.artist;
+        if (previous != artist) {
+            item.artist = artist;
+            _removeArtistCollection(previous, collection);
+            _byArtist[artist].push(collection);
+            emit CollectionArtistChanged(collection, previous, artist);
+        }
+    }
+
+    function _removeArtistCollection(address artist, address collection) private {
+        address[] storage items = _byArtist[artist];
+        for (uint256 i; i < items.length; ++i) {
+            if (items[i] == collection) {
+                items[i] = items[items.length - 1];
+                items.pop();
+                return;
+            }
+        }
+    }
+
+    /// @notice Artist (live collection owner) or registry owner toggles visibility.
+    function setActive(address collection, bool active) external {
+        Collection storage item = _collections[collection];
+        if (item.collection == address(0)) revert NotFound(collection);
+        if (owner() != msg.sender && _currentOwner(collection) != msg.sender) revert ArtistOnly();
+        item.active = active;
+        emit CollectionStatusChanged(collection, active);
+    }
+
+    function setMetadataURI(address collection, string calldata metadataURI) external {
+        Collection storage item = _collections[collection];
+        if (item.collection == address(0)) revert NotFound(collection);
+        if (_currentOwner(collection) != msg.sender) revert ArtistOnly();
+        item.metadataURI = metadataURI;
+        emit CollectionMetadataUpdated(collection, metadataURI);
+    }
+
+    function get(address collection) external view returns (Collection memory) {
+        return _collections[collection];
+    }
+
+    function isRegistered(address collection) external view returns (bool) {
+        return _collections[collection].collection != address(0);
+    }
+
+    /// @inheritdoc IPlucoRegistry
+    function isActive(address collection) external view returns (bool) {
+        return _collections[collection].collection != address(0) && _collections[collection].active;
+    }
+
+    function artistOf(address collection) external view returns (address) {
+        return _collections[collection].artist;
+    }
+
+    function collectionCount() external view returns (uint256) {
+        return _all.length;
+    }
+
+    function collectionsByArtist(address artist) external view returns (address[] memory) {
+        return _byArtist[artist];
+    }
+
+    /// @notice Paged read, newest first. Bounds avoid offset + limit overflow.
+    function page(uint256 offset, uint256 limit) external view returns (Collection[] memory out) {
+        uint256 total = _all.length;
+        if (offset >= total || limit == 0) return new Collection[](0);
+        uint256 remaining = total - offset;
+        uint256 count = limit < remaining ? limit : remaining;
+        out = new Collection[](count);
+        for (uint256 i; i < count; ++i) {
+            out[i] = _collections[_all[total - 1 - offset - i]];
+        }
+    }
+
+    /// @notice Emergency removal for contracts that turn malicious (owner only).
+    function forceDelist(address collection) external onlyOwner {
+        Collection storage item = _collections[collection];
+        if (item.collection == address(0)) revert NotFound(collection);
+        item.active = false;
+        emit CollectionStatusChanged(collection, false);
+    }
+
+    function _currentOwner(address collection) private view returns (address current) {
+        (bool ok, bytes memory result) = collection.staticcall(abi.encodeWithSelector(ICollectionOwner.owner.selector));
+        if (!ok || result.length != 32) revert InvalidOwnershipResponse();
+        uint256 ownerWord;
+        assembly {
+            ownerWord := mload(add(result, 32))
+        }
+        if (ownerWord == 0 || ownerWord >> 160 != 0) revert InvalidOwnershipResponse();
+        current = address(uint160(ownerWord));
+    }
+
+    function _requireInterface(address target, bytes4 interfaceId, bytes4 errorSelector) private view {
+        (bool ok, bytes memory result) = target.staticcall(abi.encodeWithSelector(bytes4(0x01ffc9a7), interfaceId));
+        if (!ok || result.length != 32) {
+            assembly {
+                mstore(0, errorSelector)
+                revert(0, 4)
+            }
+        }
+        uint256 supported;
+        assembly {
+            supported := mload(add(result, 32))
+        }
+        if (supported != 1) {
+            assembly {
+                mstore(0, errorSelector)
+                revert(0, 4)
+            }
+        }
+    }
+}

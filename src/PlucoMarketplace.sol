@@ -1,0 +1,527 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.26;
+
+import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
+import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import { Pausable } from "@openzeppelin/contracts/utils/Pausable.sol";
+import { IERC721 } from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
+import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
+import { IPlucoRegistry } from "./interfaces/IPlucoRegistry.sol";
+
+/**
+ * @title PlucoMarketplace
+ * @notice The one Pluco secondary market: non-custodial listings and fully escrowed
+ *         offers, settled in native ETH or an owner-whitelisted ERC-20, in a single
+ *         contract. `paymentToken == address(0)` means ETH everywhere.
+ *
+ *         - Only collections active in {PlucoRegistry} can list or receive offers;
+ *           delisting a collection also disables its existing listings and offers.
+ *         - Protocol fee is capped at 500 bps (5%); deployment default is 250 bps.
+ *         - EIP-2981 royalties are optional and validated strictly. The royalty is
+ *           capped at `price - fee`, so a greedy or broken royalty response can
+ *           never make a sale revert or underflow.
+ *         - Proceeds, royalties, fees and offer refunds are pull credits:
+ *           ETH in `credits`, ERC-20 in `tokenCredits` (see `creditsOf`).
+ *         - ERC-20 pulls are checked by balance delta, so fee-on-transfer or
+ *           rebasing-down tokens cannot settle for less than the stated price.
+ *           Whitelisting is checked when a listing/offer is created; disabling a
+ *           token afterwards does not trap existing escrow (pause to halt sales).
+ *         - NFT delivery is `safeTransferFrom`; a buyer contract that cannot
+ *           receive ERC-721 cannot silently buy.
+ */
+contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
+    using SafeERC20 for IERC20;
+
+    uint96 public constant MAX_FEE_BPS = 500;
+
+    struct Listing {
+        address seller;
+        address collection;
+        uint256 tokenId;
+        uint256 price;
+        address paymentToken;
+        bool active;
+    }
+
+    struct Offer {
+        address bidder;
+        address collection;
+        uint256 tokenId;
+        uint256 amount;
+        address paymentToken;
+        uint64 expiresAt;
+        bool active;
+    }
+
+    IPlucoRegistry public registry;
+    address public treasury;
+    uint96 public feeBps;
+
+    /// @notice ERC-20 payment tokens the owner has whitelisted for new listings/offers.
+    mapping(address => bool) public allowedPaymentTokens;
+
+    uint256 public listingCount;
+    mapping(uint256 => Listing) public listings;
+    /// @notice collection => tokenId => listingId + 1 (0 = no active listing).
+    mapping(address => mapping(uint256 => uint256)) public activeListing;
+
+    /// @notice Withdrawable ETH credits.
+    mapping(address => uint256) public credits;
+    /// @notice Withdrawable ERC-20 credits: paymentToken => account => amount.
+    mapping(address => mapping(address => uint256)) public tokenCredits;
+
+    uint256 public offerCount;
+    mapping(uint256 => Offer) public offers;
+    mapping(address => mapping(uint256 => uint256[])) private _offersByToken;
+
+    event Listed(
+        uint256 indexed listingId,
+        address indexed collection,
+        uint256 indexed tokenId,
+        address seller,
+        uint256 price,
+        address paymentToken
+    );
+    event PriceUpdated(uint256 indexed listingId, uint256 price, address paymentToken);
+    event Delisted(uint256 indexed listingId);
+    event Sold(
+        uint256 indexed listingId,
+        address indexed buyer,
+        uint256 price,
+        uint256 royalty,
+        uint256 fee,
+        address paymentToken
+    );
+    event Withdrawn(address indexed account, uint256 amount, address paymentToken);
+    event OfferMade(
+        uint256 indexed offerId,
+        address indexed collection,
+        uint256 indexed tokenId,
+        address bidder,
+        uint256 amount,
+        uint64 expiresAt,
+        address paymentToken
+    );
+    event OfferCancelled(uint256 indexed offerId);
+    event OfferExpired(uint256 indexed offerId);
+    event OfferAccepted(
+        uint256 indexed offerId,
+        address indexed seller,
+        uint256 amount,
+        uint256 royalty,
+        uint256 fee,
+        address paymentToken
+    );
+    event RegistrySet(address registry);
+    event TreasurySet(address treasury);
+    event FeeSet(uint96 feeBps);
+    event PaymentTokenSet(address indexed paymentToken, bool allowed);
+
+    error ZeroAddress();
+    error InvalidRegistry();
+    error InvalidPaymentToken();
+    error PaymentTokenNotAllowed(address paymentToken);
+    error NotRegistered();
+    error NotOwnerOfToken();
+    error NotApproved();
+    error BadPrice();
+    error NotSeller();
+    error Inactive();
+    error WrongValue(uint256 expected);
+    error InsufficientReceived(uint256 expected, uint256 received);
+    error TransferFailed();
+    error FeeTooHigh();
+    error NothingToWithdraw();
+    error InvalidInterfaceResponse();
+    error RoyaltyQueryFailed();
+    error InvalidExpiry();
+    error NotBidder();
+    error OfferExpiredError();
+    error OfferNotExpired();
+    error BidderCannotAccept();
+    error OfferPageTooLarge();
+
+    constructor(address owner_, address registry_, address treasury_, uint96 feeBps_) Ownable(owner_) {
+        if (registry_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
+        if (registry_.code.length == 0) revert InvalidRegistry();
+        if (feeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
+        registry = IPlucoRegistry(registry_);
+        treasury = treasury_;
+        feeBps = feeBps_;
+    }
+
+    // ------------------------------------------------------------------ views
+
+    /// @notice Withdrawable credit of `account` in `paymentToken` (address(0) = ETH).
+    function creditsOf(address paymentToken, address account) external view returns (uint256) {
+        return paymentToken == address(0) ? credits[account] : tokenCredits[paymentToken][account];
+    }
+
+    // --------------------------------------------------------------- listings
+
+    /// @notice List a token for native ETH.
+    function list(address collection, uint256 tokenId, uint256 price)
+        external
+        whenNotPaused
+        returns (uint256 listingId)
+    {
+        return _list(collection, tokenId, price, address(0));
+    }
+
+    /// @notice List a token for a whitelisted ERC-20 (`paymentToken != address(0)`).
+    function list(address collection, uint256 tokenId, uint256 price, address paymentToken)
+        external
+        whenNotPaused
+        returns (uint256 listingId)
+    {
+        if (paymentToken == address(0)) revert InvalidPaymentToken();
+        if (!allowedPaymentTokens[paymentToken]) revert PaymentTokenNotAllowed(paymentToken);
+        return _list(collection, tokenId, price, paymentToken);
+    }
+
+    function _list(address collection, uint256 tokenId, uint256 price, address paymentToken)
+        private
+        returns (uint256 listingId)
+    {
+        if (!registry.isActive(collection)) revert NotRegistered();
+        if (IERC721(collection).ownerOf(tokenId) != msg.sender) revert NotOwnerOfToken();
+        if (
+            IERC721(collection).getApproved(tokenId) != address(this)
+                && !IERC721(collection).isApprovedForAll(msg.sender, address(this))
+        ) revert NotApproved();
+        if (price == 0) revert BadPrice();
+
+        uint256 existing = activeListing[collection][tokenId];
+        if (existing != 0) _close(existing - 1);
+
+        listingId = ++listingCount;
+        listings[listingId] = Listing({
+            seller: msg.sender,
+            collection: collection,
+            tokenId: tokenId,
+            price: price,
+            paymentToken: paymentToken,
+            active: true
+        });
+        activeListing[collection][tokenId] = listingId + 1;
+
+        emit Listed(listingId, collection, tokenId, msg.sender, price, paymentToken);
+    }
+
+    function updatePrice(uint256 listingId, uint256 price) external {
+        Listing storage listing = _listing(listingId);
+        if (listing.seller != msg.sender) revert NotSeller();
+        if (price == 0) revert BadPrice();
+        listing.price = price;
+        emit PriceUpdated(listingId, price, listing.paymentToken);
+    }
+
+    function cancel(uint256 listingId) external {
+        Listing storage listing = _listing(listingId);
+        if (listing.seller != msg.sender) revert NotSeller();
+        _close(listingId);
+        emit Delisted(listingId);
+    }
+
+    /// @notice Buy a listing. ETH listings require `msg.value == price`; ERC-20
+    ///         listings require `msg.value == 0` and pull `price` from the buyer.
+    function buy(uint256 listingId) external payable nonReentrant whenNotPaused {
+        Listing storage listing = _listing(listingId);
+        address seller = listing.seller;
+        address collection = listing.collection;
+        uint256 tokenId = listing.tokenId;
+        uint256 price = listing.price;
+        address paymentToken = listing.paymentToken;
+
+        if (paymentToken == address(0)) {
+            if (msg.value != price) revert WrongValue(price);
+        } else if (msg.value != 0) {
+            revert WrongValue(0);
+        }
+
+        // Registry delisting must also disable previously created listings.
+        if (!registry.isActive(collection)) revert NotRegistered();
+        // Listings are non-custodial: the seller must still own the NFT.
+        if (IERC721(collection).ownerOf(tokenId) != seller) revert NotOwnerOfToken();
+
+        (uint256 fee, uint256 royalty, address royaltyReceiver, uint256 sellerProceeds) =
+            _split(collection, tokenId, price);
+
+        // Effects before interactions; any failed pull/transfer reverts atomically.
+        _close(listingId);
+        _credit(paymentToken, royaltyReceiver, royalty);
+        _credit(paymentToken, treasury, fee);
+        _credit(paymentToken, seller, sellerProceeds);
+
+        if (paymentToken != address(0)) _pullExact(paymentToken, msg.sender, price);
+        IERC721(collection).safeTransferFrom(seller, msg.sender, tokenId);
+
+        emit Sold(listingId, msg.sender, price, royalty, fee, paymentToken);
+    }
+
+    // ----------------------------------------------------------------- offers
+
+    /// @notice Place a fully escrowed native-ETH offer on a registered NFT.
+    function makeOffer(address collection, uint256 tokenId, uint64 expiresAt)
+        external
+        payable
+        whenNotPaused
+        returns (uint256 offerId)
+    {
+        if (msg.value == 0) revert BadPrice();
+        return _makeOffer(collection, tokenId, msg.value, address(0), expiresAt);
+    }
+
+    /// @notice Place a fully escrowed offer in a whitelisted ERC-20.
+    function makeOffer(address collection, uint256 tokenId, uint256 amount, address paymentToken, uint64 expiresAt)
+        external
+        nonReentrant
+        whenNotPaused
+        returns (uint256 offerId)
+    {
+        if (amount == 0) revert BadPrice();
+        if (paymentToken == address(0)) revert InvalidPaymentToken();
+        if (!allowedPaymentTokens[paymentToken]) revert PaymentTokenNotAllowed(paymentToken);
+        offerId = _makeOffer(collection, tokenId, amount, paymentToken, expiresAt);
+        _pullExact(paymentToken, msg.sender, amount);
+    }
+
+    function _makeOffer(address collection, uint256 tokenId, uint256 amount, address paymentToken, uint64 expiresAt)
+        private
+        returns (uint256 offerId)
+    {
+        if (expiresAt <= block.timestamp) revert InvalidExpiry();
+        if (!registry.isActive(collection)) revert NotRegistered();
+        if (IERC721(collection).ownerOf(tokenId) == msg.sender) revert NotOwnerOfToken();
+        offerId = ++offerCount;
+        offers[offerId] = Offer(msg.sender, collection, tokenId, amount, paymentToken, expiresAt, true);
+        _offersByToken[collection][tokenId].push(offerId);
+        emit OfferMade(offerId, collection, tokenId, msg.sender, amount, expiresAt, paymentToken);
+    }
+
+    /// @notice Cancel an offer; its escrow becomes a withdrawable credit.
+    function cancelOffer(uint256 offerId) external {
+        Offer storage offer = _activeOffer(offerId);
+        if (offer.bidder != msg.sender) revert NotBidder();
+        offer.active = false;
+        _credit(offer.paymentToken, offer.bidder, offer.amount);
+        emit OfferCancelled(offerId);
+    }
+
+    /// @notice Anyone may release escrow back to the bidder after an offer expires.
+    function expireOffer(uint256 offerId) external {
+        Offer storage offer = _activeOffer(offerId);
+        if (block.timestamp <= offer.expiresAt) revert OfferNotExpired();
+        offer.active = false;
+        _credit(offer.paymentToken, offer.bidder, offer.amount);
+        emit OfferExpired(offerId);
+    }
+
+    /// @notice Current NFT owner accepts a funded offer; settlement is atomic and
+    ///         also closes any active listing for the token.
+    function acceptOffer(uint256 offerId) external nonReentrant whenNotPaused {
+        Offer storage offer = _activeOffer(offerId);
+        if (block.timestamp > offer.expiresAt) revert OfferExpiredError();
+        address collection = offer.collection;
+        address bidder = offer.bidder;
+        uint256 tokenId = offer.tokenId;
+        uint256 amount = offer.amount;
+        address paymentToken = offer.paymentToken;
+        if (!registry.isActive(collection)) revert NotRegistered();
+        if (IERC721(collection).ownerOf(tokenId) != msg.sender) revert NotOwnerOfToken();
+        if (msg.sender == bidder) revert BidderCannotAccept();
+        if (
+            IERC721(collection).getApproved(tokenId) != address(this)
+                && !IERC721(collection).isApprovedForAll(msg.sender, address(this))
+        ) revert NotApproved();
+
+        (uint256 fee, uint256 royalty, address royaltyReceiver, uint256 sellerProceeds) =
+            _split(collection, tokenId, amount);
+
+        offer.active = false;
+        uint256 existing = activeListing[collection][tokenId];
+        if (existing != 0) _close(existing - 1);
+        _credit(paymentToken, treasury, fee);
+        _credit(paymentToken, royaltyReceiver, royalty);
+        _credit(paymentToken, msg.sender, sellerProceeds);
+
+        IERC721(collection).safeTransferFrom(msg.sender, bidder, tokenId);
+        emit OfferAccepted(offerId, msg.sender, amount, royalty, fee, paymentToken);
+    }
+
+    function getOfferCount(address collection, uint256 tokenId) external view returns (uint256) {
+        return _offersByToken[collection][tokenId].length;
+    }
+
+    /// @notice Paginated offer IDs for a token; consumers must filter inactive/expired.
+    function getOffers(address collection, uint256 tokenId, uint256 offset, uint256 limit)
+        external
+        view
+        returns (uint256[] memory ids)
+    {
+        uint256[] storage all = _offersByToken[collection][tokenId];
+        if (offset >= all.length || limit == 0) return new uint256[](0);
+        if (limit > 100) revert OfferPageTooLarge();
+        uint256 remaining = all.length - offset;
+        uint256 count = limit < remaining ? limit : remaining;
+        ids = new uint256[](count);
+        for (uint256 i; i < count; ++i) ids[i] = all[offset + i];
+    }
+
+    // ------------------------------------------------------------- withdrawals
+
+    /// @notice Withdraw the caller's ETH credits.
+    function withdraw() external nonReentrant {
+        _withdraw(address(0));
+    }
+
+    /// @notice Withdraw the caller's credits in `paymentToken` (address(0) = ETH).
+    function withdraw(address paymentToken) external nonReentrant {
+        _withdraw(paymentToken);
+    }
+
+    function _withdraw(address paymentToken) private {
+        if (paymentToken == address(0)) {
+            uint256 amount = credits[msg.sender];
+            if (amount == 0) revert NothingToWithdraw();
+            credits[msg.sender] = 0;
+            (bool ok,) = payable(msg.sender).call{ value: amount }("");
+            if (!ok) revert TransferFailed();
+            emit Withdrawn(msg.sender, amount, address(0));
+        } else {
+            uint256 amount = tokenCredits[paymentToken][msg.sender];
+            if (amount == 0) revert NothingToWithdraw();
+            tokenCredits[paymentToken][msg.sender] = 0;
+            IERC20(paymentToken).safeTransfer(msg.sender, amount);
+            emit Withdrawn(msg.sender, amount, paymentToken);
+        }
+    }
+
+    // -------------------------------------------------------------------- admin
+
+    /// @notice Emergency stop for new market activity; refunds/withdrawals stay open.
+    function pause() external onlyOwner {
+        _pause();
+    }
+
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
+    function setRegistry(address registry_) external onlyOwner {
+        if (registry_ == address(0)) revert ZeroAddress();
+        if (registry_.code.length == 0) revert InvalidRegistry();
+        registry = IPlucoRegistry(registry_);
+        emit RegistrySet(registry_);
+    }
+
+    function setTreasury(address treasury_) external onlyOwner {
+        if (treasury_ == address(0)) revert ZeroAddress();
+        treasury = treasury_;
+        emit TreasurySet(treasury_);
+    }
+
+    function setFee(uint96 feeBps_) external onlyOwner {
+        if (feeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
+        feeBps = feeBps_;
+        emit FeeSet(feeBps_);
+    }
+
+    /// @notice Whitelist or disable an ERC-20 for new listings/offers (owner only).
+    /// @dev Disabling never traps existing escrow or credits; use `pause` to halt
+    ///      settlement in a compromised token.
+    function setPaymentToken(address paymentToken, bool allowed) external onlyOwner {
+        if (paymentToken == address(0)) revert InvalidPaymentToken();
+        if (allowed && paymentToken.code.length == 0) revert InvalidPaymentToken();
+        allowedPaymentTokens[paymentToken] = allowed;
+        emit PaymentTokenSet(paymentToken, allowed);
+    }
+
+    // ----------------------------------------------------------------- internal
+
+    /// @dev Reserve the protocol fee first, then cap the royalty at what remains.
+    function _split(address collection, uint256 tokenId, uint256 price)
+        private
+        view
+        returns (uint256 fee, uint256 royalty, address royaltyReceiver, uint256 sellerProceeds)
+    {
+        fee = Math.mulDiv(price, feeBps, 10_000);
+        uint256 available = price - fee;
+        (royaltyReceiver, royalty) = _royaltyInfo(collection, tokenId, price);
+        if (royaltyReceiver == address(0)) {
+            royalty = 0;
+        } else if (royalty > available) {
+            royalty = available;
+        }
+        sellerProceeds = available - royalty;
+    }
+
+    function _credit(address paymentToken, address account, uint256 amount) private {
+        if (amount == 0 || account == address(0)) return;
+        if (paymentToken == address(0)) {
+            credits[account] += amount;
+        } else {
+            tokenCredits[paymentToken][account] += amount;
+        }
+    }
+
+    /// @dev Pull exactly `amount`; fee-on-transfer tokens revert by balance delta.
+    function _pullExact(address paymentToken, address from, uint256 amount) private {
+        IERC20 token = IERC20(paymentToken);
+        uint256 before = token.balanceOf(address(this));
+        token.safeTransferFrom(from, address(this), amount);
+        uint256 received = token.balanceOf(address(this)) - before;
+        if (received != amount) revert InsufficientReceived(amount, received);
+    }
+
+    /// @dev Strict optional EIP-2981 read: no interface means no royalty; a malformed
+    ///      interface or royalty response reverts instead of guessing.
+    function _royaltyInfo(address collection, uint256 tokenId, uint256 salePrice)
+        private
+        view
+        returns (address receiver, uint256 royalty)
+    {
+        (bool supportsCall, bytes memory supportsData) =
+            collection.staticcall(abi.encodeWithSignature("supportsInterface(bytes4)", bytes4(0x2a55205a)));
+        if (!supportsCall || supportsData.length != 32) revert InvalidInterfaceResponse();
+
+        uint256 supportedWord;
+        assembly {
+            supportedWord := mload(add(supportsData, 32))
+        }
+        if (supportedWord > 1) revert InvalidInterfaceResponse();
+        if (supportedWord == 0) return (address(0), 0);
+
+        (bool royaltyCall, bytes memory royaltyData) =
+            collection.staticcall(abi.encodeWithSignature("royaltyInfo(uint256,uint256)", tokenId, salePrice));
+        if (!royaltyCall || royaltyData.length != 64) revert RoyaltyQueryFailed();
+
+        uint256 receiverWord;
+        assembly {
+            receiverWord := mload(add(royaltyData, 32))
+            royalty := mload(add(royaltyData, 64))
+        }
+        if (receiverWord >> 160 != 0) revert RoyaltyQueryFailed();
+        receiver = address(uint160(receiverWord));
+    }
+
+    function _listing(uint256 listingId) private view returns (Listing storage listing) {
+        listing = listings[listingId];
+        if (listing.seller == address(0) || !listing.active) revert Inactive();
+    }
+
+    function _activeOffer(uint256 offerId) private view returns (Offer storage offer) {
+        offer = offers[offerId];
+        if (!offer.active || offer.bidder == address(0)) revert Inactive();
+    }
+
+    function _close(uint256 listingId) private {
+        Listing storage listing = listings[listingId];
+        listing.active = false;
+        if (activeListing[listing.collection][listing.tokenId] == listingId + 1) {
+            delete activeListing[listing.collection][listing.tokenId];
+        }
+    }
+}
