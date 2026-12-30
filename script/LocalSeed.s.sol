@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-import {Script, console} from "forge-std/Script.sol";
-import {VectolithRegistry} from "../src/VectolithRegistry.sol";
-import {VectolithOriginals} from "../src/VectolithOriginals.sol";
-import {VectolithMarketplace} from "../src/VectolithMarketplace.sol";
+import { Script, console } from "forge-std/Script.sol";
+import { PlucoRegistry } from "../src/PlucoRegistry.sol";
+import { PlucoCollection } from "../src/PlucoCollection.sol";
+import { PlucoFactory } from "../src/PlucoFactory.sol";
+import { PlucoMarketplace } from "../src/PlucoMarketplace.sol";
 
-/// Local verification seed: deploys the protocol, registers a collection and lists
-/// one piece so the gallery read layer can be exercised end to end.
+/// @notice Local verification seed: deploys the system, launches a collection
+/// through the factory (registered atomically) and lists one piece so the
+/// gallery read layer can be exercised end to end. Local chains only by
+/// convention; use script/Deploy.s.sol for Base mainnet.
 ///   DEPLOYER_KEY=... forge script script/LocalSeed.s.sol --rpc-url <rpc> --broadcast
 contract LocalSeed is Script {
     function run() external {
@@ -15,21 +18,33 @@ contract LocalSeed is Script {
         address deployer = vm.addr(pk);
 
         vm.startBroadcast(pk);
-        VectolithRegistry registry = new VectolithRegistry(deployer);
-        VectolithOriginals art = new VectolithOriginals(
-            "VECTOLITH Originals", "VECTOLITH", 10, 0.1 ether, 3, deployer, deployer, deployer, 250
-        );
-        VectolithMarketplace market = new VectolithMarketplace(deployer, registry, deployer, 250);
+        PlucoRegistry registry = new PlucoRegistry(deployer);
+        PlucoMarketplace market = new PlucoMarketplace(deployer, address(registry), deployer, 250);
+        PlucoFactory factory = new PlucoFactory(deployer, address(registry), deployer);
+        registry.setRegistrar(address(factory), true);
 
-        registry.register(address(art), "VECTOLITH Originals", "Digital Art", "ipfs://collection.json");
-        uint256 id = art.ownerMint(deployer, "ipfs://piece-1.json");
+        address collection = factory.create(
+            PlucoFactory.CreateParams({
+                name: "Pluco Originals",
+                symbol: "PLUCO",
+                category: "Digital Art",
+                metadataURI: "ipfs://collection.json",
+                maxSupply: 10,
+                mintPrice: 0.1 ether,
+                maxPerWallet: 3,
+                royaltyBps: 750,
+                firstTokenURI: "ipfs://piece-1.json"
+            })
+        );
+        PlucoCollection art = PlucoCollection(collection);
         art.setSaleOpen(true);
         art.setApprovalForAll(address(market), true);
-        market.list(address(art), id, 1 ether);
+        market.list(collection, 1, 1 ether);
         vm.stopBroadcast();
 
         console.log("registry", address(registry));
-        console.log("originals", address(art));
         console.log("marketplace", address(market));
+        console.log("factory", address(factory));
+        console.log("collection", collection);
     }
 }
