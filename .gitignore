@@ -1,6 +1,10 @@
-node_modules/
-artifacts/
-.env
+lib/
 out/
 cache/
 broadcast/
+.env
+node_modules/
+dist/
+artifacts/
+out-legacy/
+__pycache__/

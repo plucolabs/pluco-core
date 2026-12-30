@@ -4,6 +4,8 @@ test = "test"
 script = "script"
 out = "out"
 libs = ["lib"]
+# Deploy.s.sol writes deployments/base.json; nothing else needs fs access.
+fs_permissions = [{ access = "read-write", path = "./deployments" }]
 solc_version = "0.8.26"
 evm_version = "cancun"
 optimizer = true
