@@ -37,6 +37,20 @@ contracts moved to `legacy/` for bytecode verification only.
   `DefaultRoyaltyUpdated` event, deploy config validated before broadcast
   (no truncating casts), `LocalSeed` restricted to chain 31337, manifest
   rebuild validates chain/addresses and blank env values.
+- Deploy-readiness comb: `mintOnPurchase` now returns the minted token
+  id (it returned 0); marketplace `ownerOf`/approval reads are
+  gas-capped and strictly decoded like the royalty/registry reads;
+  registry name/category/metadata and collection contractURI/provenance
+  strings are length-capped so paged reads stay bounded; storefront
+  rejects empty name/symbol and the deploy script validates them (and
+  the deployer key range) before broadcasting; single-pass storefront
+  range claim, single-slot registry `isActive`, zero-fee `mulDiv` skips.
+  New free tooling: `scripts/anvil-smoke.sh` (full local deploy
+  simulation, fatal in CI), `scripts/preflight-base.sh` (read-only cost
+  estimate), exact-fee/paused/payment-token checks in
+  `verify-deployment.sh`, EIP-170 size gate, `docs/AUDIT.md` threat
+  model/invariants/residuals. CI pins Foundry v1.11.0, never cancels
+  main, checks formatting, and runs a deeper-fuzz CI profile.
 - Folded in: `packages/types` (`@plucolabs/pluco-types`), unified
   `script/Deploy.s.sol` + `docs/DEPLOY.md` runbook, manifest/verify
   scripts. Removed the broken `art/` deploy scripts and placeholder

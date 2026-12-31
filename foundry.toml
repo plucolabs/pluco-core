@@ -18,6 +18,10 @@ remappings = [
 [fuzz]
 runs = 256
 
+# CI runs the same suite with deeper fuzzing (FOUNDRY_PROFILE=ci).
+[profile.ci.fuzz]
+runs = 1024
+
 [fmt]
 line_length = 120
 tab_width = 4

@@ -50,6 +50,17 @@ reports, and never include private keys or other secrets in a report.
 - EIP-2981 royalty responses are validated strictly and capped at
   `price - fee`; a broken royalty response reverts the sale rather than
   guessing, and an excessive one is capped instead of bricking it.
+  Marketplace `ownerOf`/approval reads into collections are likewise
+  gas-capped (250k) and strictly decoded, so a hostile collection
+  cannot burn a counterparty's budget or return-bomb a settlement;
+  escrowed offers stay cancellable without any collection call.
+- ETH forced into a contract (selfdestruct/coinbase) is not owed to
+  anyone by the credit accounting and cannot be swept; there is
+  deliberately no admin sweep. Credits remain withdrawable, including
+  via `withdrawTo`. If the treasury is a contract that cannot call
+  `withdraw`, its accrued fees are stuck — verify it can act first.
+  The full threat model, invariant list and residuals live in
+  [`docs/AUDIT.md`](docs/AUDIT.md).
 - `legacy/` contains previously deployed contracts kept for bytecode
   verification only; they are out of scope for new reports unless the
   issue also affects `src/`.

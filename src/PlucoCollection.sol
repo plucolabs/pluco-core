@@ -33,6 +33,9 @@ import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, ReentrancyGuardTransient {
     uint96 public constant MAX_FEE_BPS = 1_000;
     uint96 public constant MAX_ROYALTY_BPS = 2_000;
+    /// @notice Caps for owner-set display strings (see PlucoRegistry caps).
+    uint256 public constant MAX_CONTRACT_URI_LENGTH = 512;
+    uint256 public constant MAX_PROVENANCE_LENGTH = 512;
 
     uint256 public immutable maxSupply;
     uint256 public immutable mintPrice;
@@ -82,6 +85,8 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     error EmptyProvenance();
     error NothingToWithdraw();
     error TransferFailed();
+    error ContractURITooLong();
+    error ProvenanceTooLong();
 
     constructor(
         string memory name_,
@@ -125,7 +130,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         if (bytes(uri).length == 0) revert EmptyTokenURI();
 
         // Accounting before the safe-mint callback.
-        uint256 fee = Math.mulDiv(mintPrice, feeBps, 10_000);
+        uint256 fee = (mintPrice == 0 || feeBps == 0) ? 0 : Math.mulDiv(mintPrice, feeBps, 10_000);
         if (fee > 0) {
             credits[treasury] += fee;
             emit FeeAccrued(treasury, fee);
@@ -184,6 +189,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     function setProvenance(string calldata provenanceHash) external onlyOwner {
         if (provenanceFrozen) revert ProvenanceAlreadyCommitted();
         if (bytes(provenanceHash).length == 0) revert EmptyProvenance();
+        if (bytes(provenanceHash).length > MAX_PROVENANCE_LENGTH) revert ProvenanceTooLong();
         provenance = provenanceHash;
         provenanceFrozen = true;
         emit ProvenanceCommitted(provenanceHash);
@@ -237,6 +243,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     }
 
     function setContractURI(string calldata uri) external onlyOwner {
+        if (bytes(uri).length > MAX_CONTRACT_URI_LENGTH) revert ContractURITooLong();
         _contractURI = uri;
         emit ContractURIUpdated(uri);
     }

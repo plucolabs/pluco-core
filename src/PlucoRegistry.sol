@@ -29,6 +29,14 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     bytes4 private constant ERC721_INTERFACE_ID = 0x80ac58cd;
     bytes4 private constant ERC721_METADATA_INTERFACE_ID = 0x5b5e139f;
 
+    /// @notice String caps keep `page()` payloads bounded: 100 entries with
+    ///         unbounded name/category/metadata strings would make the
+    ///         paged read unusable for RPC consumers. Caps are generous
+    ///         for ipfs/https URIs and display names.
+    uint256 public constant MAX_NAME_LENGTH = 128;
+    uint256 public constant MAX_CATEGORY_LENGTH = 64;
+    uint256 public constant MAX_METADATA_URI_LENGTH = 512;
+
     struct Collection {
         address collection;
         address artist;
@@ -69,6 +77,9 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     error NotFound(address collection);
     error EmptyName();
     error PageTooLarge();
+    error NameTooLong();
+    error CategoryTooLong();
+    error MetadataURITooLong();
 
     constructor(address owner_) Ownable(owner_) { }
 
@@ -111,6 +122,9 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
         if (collection.code.length == 0) revert NotContract();
         if (_collections[collection].collection != address(0)) revert AlreadyRegistered(collection);
         if (bytes(name).length == 0) revert EmptyName();
+        if (bytes(name).length > MAX_NAME_LENGTH) revert NameTooLong();
+        if (bytes(category).length > MAX_CATEGORY_LENGTH) revert CategoryTooLong();
+        if (bytes(metadataURI).length > MAX_METADATA_URI_LENGTH) revert MetadataURITooLong();
 
         _requireInterface(collection, ERC721_INTERFACE_ID, NotERC721.selector);
         _requireInterface(collection, ERC721_METADATA_INTERFACE_ID, NotERC721Metadata.selector);
@@ -177,6 +191,7 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
         Collection storage item = _collections[collection];
         if (item.collection == address(0)) revert NotFound(collection);
         if (_currentOwner(collection) != msg.sender) revert ArtistOnly();
+        if (bytes(metadataURI).length > MAX_METADATA_URI_LENGTH) revert MetadataURITooLong();
         item.metadataURI = metadataURI;
         emit CollectionMetadataUpdated(collection, metadataURI);
     }
@@ -191,7 +206,11 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
 
     /// @inheritdoc IPlucoRegistry
     function isActive(address collection) external view returns (bool) {
-        return _collections[collection].collection != address(0) && _collections[collection].active;
+        // Invariant: `active` is only ever set true by `_register`, which
+        // also sets `collection`, and `collection` is never cleared. So the
+        // single packed `registeredAt`/`active` slot decides activity; an
+        // unregistered address reads `active == false`.
+        return _collections[collection].active;
     }
 
     function artistOf(address collection) external view returns (address) {
@@ -220,7 +239,12 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
         uint256 remaining = all.length - offset;
         uint256 count = limit < remaining ? limit : remaining;
         out = new address[](count);
-        for (uint256 i; i < count; ++i) out[i] = all[offset + i];
+        for (uint256 i; i < count;) {
+            out[i] = all[offset + i];
+            unchecked {
+                ++i;
+            }
+        }
     }
 
     /// @notice Paged read, newest first, max 100 per page. Bounds avoid
@@ -232,8 +256,11 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
         uint256 remaining = total - offset;
         uint256 count = limit < remaining ? limit : remaining;
         out = new Collection[](count);
-        for (uint256 i; i < count; ++i) {
+        for (uint256 i; i < count;) {
             out[i] = _collections[_all[total - 1 - offset - i]];
+            unchecked {
+                ++i;
+            }
         }
     }
 

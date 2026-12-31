@@ -124,6 +124,8 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     error NothingToWithdraw();
     error EmptyTokenURI();
     error TransferFailed();
+    error EmptyName();
+    error EmptySymbol();
 
     constructor(
         string memory name_,
@@ -136,6 +138,8 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         uint256 maxSupply_,
         uint256 maxRangeSize_
     ) ERC721(name_, symbol_) Ownable(owner_) EIP712(PlucoVoucherLib.DOMAIN_NAME, PlucoVoucherLib.DOMAIN_VERSION) {
+        if (bytes(name_).length == 0) revert EmptyName();
+        if (bytes(symbol_).length == 0) revert EmptySymbol();
         if (voucherSigner_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         if (feeBps_ > 1_000) revert FeeTooHigh();
         if (royaltyBps_ > 2_000) revert RoyaltyTooHigh();
@@ -185,10 +189,6 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         uint256 packedRange = PlucoRangeLib.encodeRange(uint128(voucher.rangeStart), uint128(voucher.rangeEnd));
         if (PlucoRangeLib.rangeLength(packedRange) > maxRangeSize) revert RangeTooLarge();
 
-        for (uint256 id = voucher.rangeStart; id <= voucher.rangeEnd; ++id) {
-            if (tokenRange[id] != 0) revert RangeOverlap();
-        }
-
         rangeId = ++rangeCount;
         ranges[rangeId] = Range({
             voucherHash: voucherHash,
@@ -203,7 +203,10 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         usedVouchers[voucherHash] = true;
         usedNonces[voucher.nonce] = true;
 
+        // Single pass: claim each id, reverting (and rolling back the ids
+        // claimed so far in this call) on the first overlap.
         for (uint256 id = voucher.rangeStart; id <= voucher.rangeEnd; ++id) {
+            if (tokenRange[id] != 0) revert RangeOverlap();
             tokenRange[id] = rangeId;
         }
 
@@ -222,12 +225,12 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     /// @param rangeId Reserved range to mint from.
     /// @param tokenId Token id inside the range to mint.
     /// @param tokenURI_ Metadata URI for the token.
-    /// @return The minted token id.
+    /// @return mintedTokenId The minted token id.
     function mintOnPurchase(uint256 rangeId, uint256 tokenId, string calldata tokenURI_)
         external
         payable
         nonReentrant
-        returns (uint256)
+        returns (uint256 mintedTokenId)
     {
         if (totalSupply >= maxSupply) revert CapReached();
 
@@ -246,7 +249,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         mintedToken[tokenId] = true;
         tokenCreator[tokenId] = range.creator;
 
-        uint256 fee = Math.mulDiv(range.price, feeBps, 10_000);
+        uint256 fee = feeBps == 0 ? 0 : Math.mulDiv(range.price, feeBps, 10_000);
         uint256 proceeds = range.price - fee;
         if (fee > 0) credits[treasury] += fee;
         if (proceeds > 0) credits[range.creator] += proceeds;
@@ -263,6 +266,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         emit Mint(tokenId, msg.sender, range.creator, range.price, fee);
         emit VoucherRedeemed(range.voucherHash, rangeId, tokenId, msg.sender, range.creator, range.price, fee);
         ERC721Utils.checkOnERC721Received(msg.sender, address(0), msg.sender, tokenId, "");
+        return tokenId;
     }
 
     /// @notice Invalidate voucher hashes; blocks future reserve and further mints from reserved ranges.

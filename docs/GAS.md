@@ -10,13 +10,13 @@ Medians move with the test-suite mix; deployment costs are the stable part.
 
 | Contract | Deployment gas | Runtime size |
 | --- | ---: | ---: |
-| PlucoRegistry | 1,763,911 | 7,782 B |
-| PlucoMarketplace | 2,708,771 | 11,905 B |
-| PlucoFactory | 3,773,558 | 16,819 B |
+| PlucoRegistry | 1,797,472 | 7,937 B |
+| PlucoMarketplace | 2,634,147 | 11,560 B |
+| PlucoFactory | 3,791,153 | 17,061 B |
 | PlucoCreatorAttestation | 1,913,793 | 8,546 B |
-| **Core system total** | **~10.16M** | |
-| PlucoStorefront (optional) | 3,111,629 | 13,481 B |
-| PlucoCollection (per creator, direct) | 2,453,872 | 10,561 B |
+| **Core system total** | **~10.14M** | |
+| PlucoStorefront (optional) | 3,112,763 | 13,481 B |
+| PlucoCollection (per creator, direct) | 2,498,332 | 10,769 B |
 
 Plus small wiring transactions in `Deploy.s.sol` (registrar authorization,
 optional payment-token whitelist, ownership handovers).
@@ -25,20 +25,20 @@ optional payment-token whitelist, ownership handovers).
 
 | Operation | Median |
 | --- | ---: |
-| Factory `create(name, symbol, royaltyBps, firstTokenURI)` — deploy + register + first mint | 2,642,116 |
-| Factory `create(CreateParams)` — full terms | 2,636,745 |
-| Registry `register` | 242,335 |
-| Marketplace `list` (ETH) | 205,685 |
-| Marketplace `buy` | 173,525 |
-| Marketplace `makeOffer` (ETH, escrowed) | 221,440 |
-| Marketplace `acceptOffer` | 175,137 |
+| Factory `create(name, symbol, royaltyBps, firstTokenURI)` — deploy + register + first mint | 2,684,046 |
+| Factory `create(CreateParams)` — full terms | 2,678,612 |
+| Registry `register` | 242,413 |
+| Marketplace `list` (ETH) | 204,267 |
+| Marketplace `buy` | 171,621 |
+| Marketplace `makeOffer` (ETH, escrowed) | 219,453 |
+| Marketplace `acceptOffer` | 173,789 |
 | Marketplace `withdraw()` (ETH) | 35,723 |
-| Collection `mint` (public) | 137,835 |
-| Collection `ownerMint` | 123,491 |
-| Storefront `reserve` | 334,374 |
-| Storefront `mintOnPurchase` | 104,232 |
+| Collection `mint` (public) | 137,909 |
+| Collection `ownerMint` | 123,580 |
+| Storefront `reserve` | 333,994 |
+| Storefront `mintOnPurchase` | 165,679 |
 
-Factory launches are full deploys, not clones: ~2.64M gas buys a
+Factory launches are full deploys, not clones: ~2.68M gas buys a
 self-contained collection contract with no shared implementation. A clone
 factory would cut launch gas by roughly an order of magnitude at the cost
 of a shared implementation contract; that tradeoff was rejected (see

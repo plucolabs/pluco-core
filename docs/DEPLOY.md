@@ -11,9 +11,8 @@ and writes `deployments/base.json`.
 
 ## Prerequisites
 
-- Foundry (`forge`, `cast`) — CI installs it via
-  `foundry-rs/foundry-toolchain` without a pinned version yet; use a
-  current release locally and expect possible toolchain drift
+- Foundry v1.11.0 (`forge`, `cast`, `anvil`) — the version CI pins;
+  use the same locally so bytecode and gas match
 - Dependencies installed: `forge install foundry-rs/forge-std@v1.17.0 --no-commit`
   and `forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-commit`
 - A funded deployer key on Base (see cost estimation below)
@@ -30,7 +29,10 @@ Fill `.env` locally; never commit it (it is gitignored):
 - `BASE_RPC_URL` — Base mainnet RPC endpoint
 - `PRIVATE_KEY` — deployer private key (0x-prefixed)
 - `OWNER` — final contract owner (default: deployer)
-- `TREASURY` — receives protocol fees (default: `OWNER`)
+- `TREASURY` — receives protocol fees (default: `OWNER`). It must be
+  able to call `withdraw`/`withdrawTo` (an EOA or a wallet that can
+  execute calls); fees credited to a contract that cannot call are
+  stuck. Same for `OWNER`: it must be able to send admin transactions.
 - `MARKETPLACE_FEE_BPS` — marketplace fee, `<= 500` (default `250`)
 - `PAYMENT_TOKEN` — optional ERC-20 to whitelist at launch, e.g. native
   Base USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`; blank = ETH only.
@@ -41,10 +43,24 @@ Fill `.env` locally; never commit it (it is gitignored):
 
 ## 2. Estimate the cost before spending
 
+First prove the whole flow locally, for free — this broadcasts the real
+Deploy script (storefront included) against anvil reporting chain 8453
+and asserts wiring, fees, ownership and a factory launch:
+
+```bash
+bash scripts/anvil-smoke.sh
+```
+
 Deployment gas is measured in [`GAS.md`](GAS.md): the core system is
-~10.16M gas of contract creation plus a few small wiring transactions;
+~10.14M gas of contract creation plus a few small wiring transactions;
 adding the storefront is ~3.11M more. Total cost = gas × gas price, and
-Base gas prices move, so estimate live:
+Base gas prices move, so run the read-only preflight (config validation,
+live gas price/balance, cost estimate with 25% headroom, nothing
+broadcast), then estimate live if you want the raw numbers:
+
+```bash
+bash scripts/preflight-base.sh
+```
 
 ```bash
 set -a && . ./.env && set +a
@@ -84,9 +100,13 @@ bash scripts/verify-deployment.sh            # defaults to deployments/base.json
 
 Checks the manifest chain id, runtime bytecode of every contract against
 the local artifacts (storefront only when present in the manifest), owners,
-treasury, registry pointers, factory registrar wiring, and that the
-marketplace/factory/storefront fees and storefront royalty are within cap
-with a voucher signer set. Then verify sources on BaseScan (optional, needs `BASESCAN_API_KEY`):
+treasury, registry pointers, factory registrar wiring, that the
+marketplace is not paused, that marketplace/factory/storefront fees are
+exactly the expected values (250 bps each by default; override with
+`EXPECTED_MARKETPLACE_FEE_BPS` / `EXPECTED_FACTORY_FEE_BPS` /
+`EXPECTED_STOREFRONT_FEE_BPS` if the owner changed one after deployment),
+storefront royalty within cap with a voucher signer set, and — when
+`PAYMENT_TOKEN` is set — that the token is whitelisted. Then verify sources on BaseScan (optional, needs `BASESCAN_API_KEY`):
 
 ```bash
 forge verify-contract --chain 8453 --etherscan-api-key "$BASESCAN_API_KEY" \

@@ -150,6 +150,26 @@ contract PlucoDeployTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "PAYMENT_TOKEN"));
         deploy.run();
         vm.setEnv("PAYMENT_TOKEN", vm.toString(address(0)));
+
+        // Blank storefront name/symbol and an out-of-range deployer key
+        // are likewise rejected before anything broadcasts.
+        vm.setEnv("DEPLOY_STOREFRONT", "true");
+        vm.setEnv("VOUCHER_SIGNER", vm.toString(makeAddr("signer")));
+        vm.setEnv("STOREFRONT_NAME", "");
+        vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "STOREFRONT_NAME"));
+        deploy.run();
+        vm.setEnv("STOREFRONT_NAME", "PLUCO Storefront");
+        vm.setEnv("STOREFRONT_SYMBOL", "");
+        vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "STOREFRONT_SYMBOL"));
+        deploy.run();
+        vm.setEnv("STOREFRONT_SYMBOL", "PLUCO");
+        vm.setEnv("DEPLOY_STOREFRONT", "false");
+        vm.setEnv(
+            "PRIVATE_KEY", vm.toString(uint256(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141))
+        );
+        vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "PRIVATE_KEY"));
+        deploy.run();
+        vm.setEnv("PRIVATE_KEY", vm.toString(DEPLOYER_PK));
     }
 
     function test_DeployScriptRejectsNonBaseChain() public {

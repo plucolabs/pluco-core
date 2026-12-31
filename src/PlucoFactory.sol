@@ -25,6 +25,8 @@ import { PlucoRegistry } from "./PlucoRegistry.sol";
  */
 contract PlucoFactory is Ownable, ReentrancyGuardTransient {
     uint96 public constant DEFAULT_FEE_BPS = 250;
+    /// @notice Mirrors PlucoCollection.MAX_FEE_BPS (the collection enforces it).
+    uint96 public constant MAX_FEE_BPS = 1_000;
     uint256 public constant DEFAULT_MAX_SUPPLY = 200;
 
     struct CreateParams {
@@ -154,7 +156,12 @@ contract PlucoFactory is Ownable, ReentrancyGuardTransient {
         uint256 remaining = all.length - offset;
         uint256 count = limit < remaining ? limit : remaining;
         out = new address[](count);
-        for (uint256 i; i < count; ++i) out[i] = all[offset + i];
+        for (uint256 i; i < count;) {
+            out[i] = all[offset + i];
+            unchecked {
+                ++i;
+            }
+        }
     }
 
     /// @notice Treasury for collections created from now on (owner only).
@@ -166,7 +173,7 @@ contract PlucoFactory is Ownable, ReentrancyGuardTransient {
 
     /// @notice Primary-mint fee for collections created from now on, cap 1_000.
     function setFeeBps(uint96 feeBps_) external onlyOwner {
-        if (feeBps_ > 1_000) revert FeeTooHigh(); // PlucoCollection.MAX_FEE_BPS
+        if (feeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
         feeBps = feeBps_;
         emit FeeSet(feeBps_);
     }

@@ -51,6 +51,8 @@ contract Deploy is Script {
         uint96 storefrontRoyaltyBps;
         uint256 storefrontMaxSupply;
         uint256 storefrontMaxRangeSize;
+        string storefrontName;
+        string storefrontSymbol;
     }
 
     struct Deployed {
@@ -68,7 +70,12 @@ contract Deploy is Script {
     ///      transferOwnership after the system is deployed and paid for.
     function _readConfig() private view returns (Config memory cfg) {
         cfg.deployerPk = vm.envUint("PRIVATE_KEY");
-        if (cfg.deployerPk == 0) revert InvalidConfig("PRIVATE_KEY");
+        // secp256k1 group order: keys at/above it are invalid; reject here
+        // with a named field instead of a cheatcode failure mid-setup.
+        if (cfg.deployerPk == 0 || cfg.deployerPk >= 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141)
+        {
+            revert InvalidConfig("PRIVATE_KEY");
+        }
         cfg.deployer = vm.addr(cfg.deployerPk);
         cfg.owner = vm.envOr("OWNER", cfg.deployer);
         cfg.treasury = vm.envOr("TREASURY", cfg.owner);
@@ -99,6 +106,13 @@ contract Deploy is Script {
             if (cfg.storefrontMaxRangeSize == 0 || cfg.storefrontMaxRangeSize > cfg.storefrontMaxSupply) {
                 revert InvalidConfig("STOREFRONT_MAX_RANGE_SIZE");
             }
+            // Validate before broadcast: a blank name/symbol env value must
+            // not revert the storefront constructor after the core system
+            // has already been deployed and paid for.
+            cfg.storefrontName = vm.envOr("STOREFRONT_NAME", string("PLUCO Storefront"));
+            if (bytes(cfg.storefrontName).length == 0) revert InvalidConfig("STOREFRONT_NAME");
+            cfg.storefrontSymbol = vm.envOr("STOREFRONT_SYMBOL", string("PLUCO"));
+            if (bytes(cfg.storefrontSymbol).length == 0) revert InvalidConfig("STOREFRONT_SYMBOL");
         }
     }
 
@@ -122,8 +136,8 @@ contract Deploy is Script {
         }
         if (cfg.deployStorefront) {
             deployed.storefront = new PlucoStorefront(
-                vm.envOr("STOREFRONT_NAME", string("PLUCO Storefront")),
-                vm.envOr("STOREFRONT_SYMBOL", string("PLUCO")),
+                cfg.storefrontName,
+                cfg.storefrontSymbol,
                 deployer,
                 cfg.voucherSigner,
                 treasury,

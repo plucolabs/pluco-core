@@ -150,6 +150,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     error BidderCannotAccept();
     error SellerCannotBuy();
     error OfferPageTooLarge();
+    error InvalidCollectionResponse();
 
     constructor(address owner_, address registry_, address treasury_, uint96 feeBps_) Ownable(owner_) {
         if (registry_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
@@ -195,13 +196,10 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         private
         returns (uint256 listingId)
     {
-        if (!registry.isActive(collection)) revert NotRegistered();
-        if (IERC721(collection).ownerOf(tokenId) != msg.sender) revert NotOwnerOfToken();
-        if (
-            IERC721(collection).getApproved(tokenId) != address(this)
-                && !IERC721(collection).isApprovedForAll(msg.sender, address(this))
-        ) revert NotApproved();
         if (price == 0) revert BadPrice();
+        if (!registry.isActive(collection)) revert NotRegistered();
+        if (_ownerOf(collection, tokenId) != msg.sender) revert NotOwnerOfToken();
+        if (!_isApproved(collection, tokenId, msg.sender)) revert NotApproved();
 
         uint256 existing = activeListing[collection][tokenId];
         if (existing != 0) _close(existing - 1);
@@ -255,7 +253,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         // Registry delisting must also disable previously created listings.
         if (!registry.isActive(collection)) revert NotRegistered();
         // Listings are non-custodial: the seller must still own the NFT.
-        if (IERC721(collection).ownerOf(tokenId) != seller) revert NotOwnerOfToken();
+        if (_ownerOf(collection, tokenId) != seller) revert NotOwnerOfToken();
 
         (uint256 fee, uint256 royalty, address royaltyReceiver, uint256 sellerProceeds) =
             _split(collection, tokenId, price);
@@ -307,7 +305,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     {
         if (expiresAt <= block.timestamp) revert InvalidExpiry();
         if (!registry.isActive(collection)) revert NotRegistered();
-        if (IERC721(collection).ownerOf(tokenId) == msg.sender) revert NotOwnerOfToken();
+        if (_ownerOf(collection, tokenId) == msg.sender) revert NotOwnerOfToken();
         offerId = ++offerCount;
         offers[offerId] = Offer(msg.sender, collection, tokenId, amount, paymentToken, expiresAt, true);
         _offersByToken[collection][tokenId].push(offerId);
@@ -343,12 +341,9 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         uint256 amount = offer.amount;
         address paymentToken = offer.paymentToken;
         if (!registry.isActive(collection)) revert NotRegistered();
-        if (IERC721(collection).ownerOf(tokenId) != msg.sender) revert NotOwnerOfToken();
+        if (_ownerOf(collection, tokenId) != msg.sender) revert NotOwnerOfToken();
         if (msg.sender == bidder) revert BidderCannotAccept();
-        if (
-            IERC721(collection).getApproved(tokenId) != address(this)
-                && !IERC721(collection).isApprovedForAll(msg.sender, address(this))
-        ) revert NotApproved();
+        if (!_isApproved(collection, tokenId, msg.sender)) revert NotApproved();
 
         (uint256 fee, uint256 royalty, address royaltyReceiver, uint256 sellerProceeds) =
             _split(collection, tokenId, amount);
@@ -380,7 +375,12 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         uint256 remaining = all.length - offset;
         uint256 count = limit < remaining ? limit : remaining;
         ids = new uint256[](count);
-        for (uint256 i; i < count; ++i) ids[i] = all[offset + i];
+        for (uint256 i; i < count;) {
+            ids[i] = all[offset + i];
+            unchecked {
+                ++i;
+            }
+        }
     }
 
     // ------------------------------------------------------------- withdrawals
@@ -478,7 +478,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         view
         returns (uint256 fee, uint256 royalty, address royaltyReceiver, uint256 sellerProceeds)
     {
-        fee = Math.mulDiv(price, feeBps, 10_000);
+        fee = feeBps == 0 ? 0 : Math.mulDiv(price, feeBps, 10_000);
         uint256 available = price - fee;
         (royaltyReceiver, royalty) = _royaltyInfo(collection, tokenId, price);
         if (royaltyReceiver == address(0)) {
@@ -541,6 +541,35 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         }
         if (receiverWord >> 160 != 0) revert RoyaltyQueryFailed();
         receiver = address(uint160(receiverWord));
+    }
+
+    /// @dev Gas-capped, strictly decoded collection reads, matching the
+    ///      registry/royalty posture: a hostile (fake) collection must not
+    ///      burn a counterparty's whole budget or return-bomb `ownerOf` /
+    ///      approval checks. `safeTransferFrom` stays uncapped: delivery and
+    ///      the receiver callback legitimately need the caller's gas, and a
+    ///      failure there reverts settlement atomically.
+    function _ownerOf(address collection, uint256 tokenId) private view returns (address) {
+        return address(uint160(_collectionWord(collection, abi.encodeWithSignature("ownerOf(uint256)", tokenId))));
+    }
+
+    function _isApproved(address collection, uint256 tokenId, address owner_) private view returns (bool) {
+        uint256 approved = _collectionWord(collection, abi.encodeWithSignature("getApproved(uint256)", tokenId));
+        if (approved == uint256(uint160(address(this)))) return true;
+        uint256 forAll = _collectionWord(
+            collection, abi.encodeWithSignature("isApprovedForAll(address,address)", owner_, address(this))
+        );
+        if (forAll > 1) revert InvalidCollectionResponse();
+        return forAll == 1;
+    }
+
+    function _collectionWord(address collection, bytes memory callData) private view returns (uint256 word) {
+        (bool ok, bytes memory result) = collection.staticcall{ gas: 250_000 }(callData);
+        if (!ok || result.length != 32) revert InvalidCollectionResponse();
+        assembly {
+            word := mload(add(result, 32))
+        }
+        if (word >> 160 != 0) revert InvalidCollectionResponse();
     }
 
     function _listing(uint256 listingId) private view returns (Listing storage listing) {
