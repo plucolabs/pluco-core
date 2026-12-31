@@ -28,6 +28,11 @@ chain_id="$(cast chain-id --rpc-url "$RPC_URL")"
 manifest_value() { jq -er "$1" "$MANIFEST"; }
 manifest_optional() { jq -r "$1 // empty" "$MANIFEST"; }
 
+manifest_chain="$(manifest_value '.chainId')"
+[[ "$manifest_chain" == "8453" ]] || {
+  echo "Manifest chainId must be 8453 (Base mainnet), received $manifest_chain." >&2
+  exit 1
+}
 owner="$(manifest_value '.owner')"
 treasury="$(manifest_value '.treasury')"
 registry="$(manifest_value '.contracts.registry')"
@@ -82,10 +87,25 @@ fee="$(cast call "$marketplace" "feeBps()(uint96)" --rpc-url "$RPC_URL" | awk '{
 echo "Marketplace fee: $fee bps (cap 500)."
 (( fee <= 500 )) || { echo "Marketplace fee above cap." >&2; exit 1; }
 
+factory_fee="$(cast call "$factory" "feeBps()(uint96)" --rpc-url "$RPC_URL" | awk '{print $1}')"
+echo "Factory primary-mint fee for new collections: $factory_fee bps (cap 1000)."
+(( factory_fee <= 1000 )) || { echo "Factory fee above cap." >&2; exit 1; }
+
 if [[ -n "$storefront" ]]; then
   assert_equal "storefront owner" "$(cast call "$storefront" "owner()(address)" --rpc-url "$RPC_URL")" "$owner"
   assert_equal "storefront treasury" \
     "$(cast call "$storefront" "treasury()(address)" --rpc-url "$RPC_URL")" "$treasury"
+  storefront_fee="$(cast call "$storefront" "feeBps()(uint96)" --rpc-url "$RPC_URL" | awk '{print $1}')"
+  storefront_royalty="$(cast call "$storefront" "royaltyBps()(uint96)" --rpc-url "$RPC_URL" | awk '{print $1}')"
+  echo "Storefront fee: $storefront_fee bps (cap 1000); royalty: $storefront_royalty bps (cap 2000)."
+  (( storefront_fee <= 1000 )) || { echo "Storefront fee above cap." >&2; exit 1; }
+  (( storefront_royalty <= 2000 )) || { echo "Storefront royalty above cap." >&2; exit 1; }
+  voucher_signer="$(cast call "$storefront" "voucherSigner()(address)" --rpc-url "$RPC_URL")"
+  [[ "${voucher_signer,,}" != "0x0000000000000000000000000000000000000000" ]] || {
+    echo "Storefront voucher signer is the zero address." >&2
+    exit 1
+  }
+  echo "Verified storefront voucher signer is set: $voucher_signer"
 fi
 
 echo "Unified Pluco deployment verified on Base: bytecode, owners, treasury, wiring and fee."

@@ -29,11 +29,11 @@ bytecode verification only.
 
 | Contract | Role |
 | --- | --- |
-| `src/PlucoRegistry.sol` | Open index of collections: artist, name, category, metadata URI, active flag. Registration proves the artist controls the collection (`owner()` check, strict ERC-721/metadata interface checks). Authorized registrars (the factory) register atomically at launch. |
-| `src/PlucoMarketplace.sol` | The one secondary market: non-custodial listings + fully escrowed offers, settled in ETH (`paymentToken == address(0)`) or an owner-whitelisted ERC-20 in the same contract. Protocol fee cap 500 bps (default 250), EIP-2981 royalties capped at `price - fee` so they can never brick a sale, pull credits (`credits` for ETH, `tokenCredits`/`creditsOf` for ERC-20), fee-on-transfer guard by balance delta, pausable. |
-| `src/PlucoCollection.sol` | One creator's ERC-721: per-token URIs, `contractURI`, EIP-2981 (cap 2,000 bps), optional paid public mint (exact price, per-wallet cap), `ownerMint`/`ownerMintBatch`, primary-mint protocol fee (cap 1,000 bps, default 250) as pull credits, one-time provenance. |
+| `src/PlucoRegistry.sol` | Open index of collections: artist, name, category, metadata URI, active flag. Registration proves the artist controls the collection (`owner()` check, strict ERC-721/metadata interface checks). Authorized registrars (the factory) register atomically at launch. Paged reads cap at 100 per page. |
+| `src/PlucoMarketplace.sol` | The one secondary market: non-custodial listings + fully escrowed offers, settled in ETH (`paymentToken == address(0)`) or an owner-whitelisted ERC-20 in the same contract. Protocol fee cap 500 bps (default 250), EIP-2981 royalties capped at `price - fee` so they can never brick a sale, pull credits (`credits` for ETH, `tokenCredits`/`creditsOf` for ERC-20, `withdrawTo` rescue for holders that cannot receive), fee-on-transfer guard by balance delta, seller self-buy banned, pausable. |
+| `src/PlucoCollection.sol` | One creator's ERC-721: per-token URIs, `contractURI`, EIP-2981 (cap 2,000 bps, changes emit `DefaultRoyaltyUpdated`), optional paid public mint (exact price, per-wallet cap), `ownerMint`/`ownerMintBatch`, primary-mint protocol fee (cap 1,000 bps, default 250) as pull credits, one-time provenance. Fee and treasury are immutable at deploy — the owner is the creator, so a mutable fee would let creators zero or redirect the protocol fee. |
 | `src/PlucoFactory.sol` | Deploys a `PlucoCollection` for a creator and registers it in the same transaction (full deploy, not clones — see below). Per-creator index. |
-| `src/PlucoStorefront.sol` | Primary sales: EIP-712 vouchers (domain `PLUCOStorefront`, version `1`) reserve token ranges; buyers mint on purchase; fee split as pull credits; voucher invalidation. |
+| `src/PlucoStorefront.sol` | Primary sales: EIP-712 vouchers (domain `PLUCOStorefront`, version `1`, signer may be an ERC-1271 wallet) reserve token ranges; buyers mint on purchase (empty token URI reverts); fee split as pull credits; voucher invalidation. |
 | `src/PlucoCreatorAttestation.sol` | Opt-in creator-signed authorship claims (EIP-712, ERC-1271 aware), revocable only by the creator. |
 | `src/libraries/PlucoVoucherLib.sol` | Single definition of the storefront voucher typehash, struct hash and domain. |
 | `src/libraries/PlucoRangeLib.sol` | Packed token-range encode/decode/length/containment/overlap helpers, used by the storefront. |
@@ -56,14 +56,20 @@ bytecode verification only.
   delegate to one implementation contract — a single point of failure and a
   verification story ("the code at your collection address is a proxy")
   that is worse for creators. Measured: a factory launch (deploy + register
-  + first mint) is ~2.70M gas; see [`docs/GAS.md`](docs/GAS.md).
+  + first mint) is ~2.64M gas; see [`docs/GAS.md`](docs/GAS.md).
 - **One marketplace for ETH and ERC-20.** Payment token is per listing/offer;
   the owner whitelists tokens for new listings/offers. Disabling a token
   never traps existing escrow or credits — pause the market to halt
   settlement in a compromised token.
 - **Pull payments everywhere.** Proceeds, royalties, fees and refunds are
   credits withdrawn by their owner, so a hostile receiver cannot block or
-  re-enter a sale.
+  re-enter a sale. `withdrawTo` lets a holder that cannot receive ETH (or
+  is blacklisted by a payment token) rescue its own credits to another
+  address; only the caller's credits can move.
+- **Collection protocol fee is immutable.** A factory collection's owner is
+  its creator; if the creator could call `setFeeBps`/`setTreasury`, the
+  primary-mint fee would be voluntary. The fee/treasury are fixed at
+  deploy, and factory fee changes apply to new collections only.
 - **Royalties never brick sales.** The fee is reserved first and the royalty
   capped at what remains, even if an external collection reports a royalty
   above the price.
@@ -82,7 +88,11 @@ bytecode verification only.
 - Registry artist terminology: `artistOf`, `collectionsByArtist`,
   `syncArtist` (tuple field `artist`).
 - `PlucoCollection` constructor takes an explicit `royaltyBps` (cap 2,000);
-  empty token URIs revert.
+  empty token URIs, names and symbols revert. There are no
+  `setTreasury`/`setFeeBps` setters on a collection (immutable fee terms).
+- Marketplace sellers cannot buy their own listing; registry `page` and
+  the per-artist/per-creator paged reads cap at 100 entries per page;
+  storefront mints with an empty token URI revert.
 
 ## Build and test
 
@@ -94,8 +104,10 @@ forge test
 forge coverage --report summary
 ```
 
-Compiler: solc 0.8.26, evmVersion cancun, optimizer 200 runs. Foundry is
-pinned in CI (see `.github/workflows/foundry.yml`).
+Compiler: solc 0.8.26, evmVersion cancun, optimizer 200 runs. CI installs
+Foundry via `foundry-rs/foundry-toolchain` (`.github/workflows/foundry.yml`);
+the workflow does not pin a Foundry version yet, so local and CI toolchains
+can drift — pinning it is an open CI item.
 
 ## Deploy
 

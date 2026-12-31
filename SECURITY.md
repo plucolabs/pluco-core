@@ -14,10 +14,35 @@ reports, and never include private keys or other secrets in a report.
   owner keys can pause the marketplace, rotate treasury/fees/registry
   pointer, whitelist payment tokens, authorize registry registrars, and
   tune factory/storefront parameters — they cannot move user credits,
-  escrowed offers, or collection ownership.
+  escrowed offers, or collection ownership. Fee/treasury changes are not
+  snapshotted: they apply to settlement of existing listings, offers and
+  reserved storefront ranges, and rotating the storefront voucher signer
+  invalidates outstanding vouchers from the previous signer.
+- A collection's primary-mint protocol fee and treasury are immutable at
+  deploy. The collection owner is the creator, who controls sale state,
+  royalties, metadata and proceeds — but cannot zero or redirect the
+  protocol fee. Factory fee changes apply to new collections only.
+- The registry is an open index: registration proves control of a contract
+  that answers ERC-721 interface checks, not that the contract is an
+  honest ERC-721. A fake collection can lie about ownership/transfers;
+  the app/indexer must vet what it displays, and the registry owner can
+  `forceDelist` a malicious collection (which also disables its listings
+  and offers). Royalty/interface view calls into collections are
+  gas-capped so a hostile collection cannot burn a buyer's whole budget.
+- Listings have no expiry. A seller who transfers a listed token away and
+  later reacquires it with approval intact makes the stale listing buyable
+  again at its old price; sellers must cancel listings they no longer
+  mean. Expired/invalidated storefront ranges permanently consume their
+  unminted token ids.
+- Ownership is single-step (`Ownable`): transferring any platform contract
+  to a wrong address, or renouncing ownership, permanently bricks its
+  admin functions (and, for a collection, proceeds withdrawal). Verify
+  `OWNER` before deploying; there is no recovery path.
 - Proceeds, royalties, fees and refunds are pull credits; sales use
-  checks-effects-interactions and reentrancy guards; NFT delivery is
-  `safeTransferFrom`.
+  checks-effects-interactions and transient-storage reentrancy guards
+  (EIP-1153, available on Base); NFT delivery is `safeTransferFrom`, with
+  token URI/supply and sale events settled before receiver callbacks.
+  `withdrawTo` rescues a holder's own credits when it cannot receive.
 - ERC-20 payments are pulled with a balance-delta check, so
   fee-on-transfer tokens cannot settle short. Only owner-whitelisted
   tokens can be used for new listings/offers; whitelisting a malicious or

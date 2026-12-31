@@ -194,11 +194,13 @@ contract PlucoRegistryTest is Test {
         RegistryOwnableCollection second = new RegistryOwnableCollection(artist);
         vm.prank(artist);
         registry.register(address(second), "Second", "Art", "");
-        PlucoRegistry.Collection[] memory items = registry.page(0, type(uint256).max);
+        PlucoRegistry.Collection[] memory items = registry.page(0, 100);
         assertEq(items.length, 2);
         assertEq(items[0].collection, address(second));
         assertEq(items[1].collection, address(collection));
         assertEq(registry.page(type(uint256).max, 10).length, 0);
+        vm.expectRevert(PlucoRegistry.PageTooLarge.selector);
+        registry.page(0, 101);
     }
 
     function test_PageRespectsLimit() public {

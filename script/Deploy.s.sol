@@ -36,6 +36,23 @@ import { DeployManifest } from "./DeployManifest.sol";
  * Run: see docs/DEPLOY.md.
  */
 contract Deploy is Script {
+    error InvalidConfig(string field);
+
+    struct Config {
+        uint256 deployerPk;
+        address deployer;
+        address owner;
+        address treasury;
+        address paymentToken;
+        bool deployStorefront;
+        uint96 marketplaceFeeBps;
+        address voucherSigner;
+        uint96 storefrontFeeBps;
+        uint96 storefrontRoyaltyBps;
+        uint256 storefrontMaxSupply;
+        uint256 storefrontMaxRangeSize;
+    }
+
     struct Deployed {
         PlucoRegistry registry;
         PlucoMarketplace marketplace;
@@ -44,45 +61,83 @@ contract Deploy is Script {
         PlucoStorefront storefront;
     }
 
+    /// @dev Read and validate every config value BEFORE broadcasting
+    ///      anything, checking raw uint256 env values against caps before
+    ///      any uint96 cast can silently truncate (e.g. 2**96 + 250 would
+    ///      otherwise become 250). A bad OWNER must fail here, not at
+    ///      transferOwnership after the system is deployed and paid for.
+    function _readConfig() private view returns (Config memory cfg) {
+        cfg.deployerPk = vm.envUint("PRIVATE_KEY");
+        if (cfg.deployerPk == 0) revert InvalidConfig("PRIVATE_KEY");
+        cfg.deployer = vm.addr(cfg.deployerPk);
+        cfg.owner = vm.envOr("OWNER", cfg.deployer);
+        cfg.treasury = vm.envOr("TREASURY", cfg.owner);
+        cfg.paymentToken = vm.envOr("PAYMENT_TOKEN", address(0));
+        cfg.deployStorefront = vm.envOr("DEPLOY_STOREFRONT", false);
+        if (cfg.owner == address(0)) revert InvalidConfig("OWNER");
+        if (cfg.treasury == address(0)) revert InvalidConfig("TREASURY");
+        uint256 marketplaceFeeRaw = vm.envOr("MARKETPLACE_FEE_BPS", uint256(250));
+        if (marketplaceFeeRaw > 500) revert InvalidConfig("MARKETPLACE_FEE_BPS");
+        cfg.marketplaceFeeBps = uint96(marketplaceFeeRaw);
+        if (cfg.paymentToken != address(0) && cfg.paymentToken.code.length == 0) {
+            revert InvalidConfig("PAYMENT_TOKEN");
+        }
+        if (cfg.deployStorefront) {
+            cfg.voucherSigner = vm.envAddress("VOUCHER_SIGNER");
+            if (cfg.voucherSigner == address(0)) revert InvalidConfig("VOUCHER_SIGNER");
+            uint256 feeRaw = vm.envOr("STOREFRONT_FEE_BPS", uint256(250));
+            if (feeRaw > 1_000) revert InvalidConfig("STOREFRONT_FEE_BPS");
+            cfg.storefrontFeeBps = uint96(feeRaw);
+            uint256 royaltyRaw = vm.envOr("STOREFRONT_ROYALTY_BPS", uint256(750));
+            if (royaltyRaw > 2_000) revert InvalidConfig("STOREFRONT_ROYALTY_BPS");
+            cfg.storefrontRoyaltyBps = uint96(royaltyRaw);
+            cfg.storefrontMaxSupply = vm.envOr("STOREFRONT_MAX_SUPPLY", uint256(10_000));
+            if (cfg.storefrontMaxSupply == 0 || cfg.storefrontMaxSupply > type(uint128).max) {
+                revert InvalidConfig("STOREFRONT_MAX_SUPPLY");
+            }
+            cfg.storefrontMaxRangeSize = vm.envOr("STOREFRONT_MAX_RANGE_SIZE", uint256(200));
+            if (cfg.storefrontMaxRangeSize == 0 || cfg.storefrontMaxRangeSize > cfg.storefrontMaxSupply) {
+                revert InvalidConfig("STOREFRONT_MAX_RANGE_SIZE");
+            }
+        }
+    }
+
     function run() external returns (Deployed memory deployed) {
         if (block.chainid != 8453) revert DeployManifest.WrongChain(block.chainid);
-
-        uint256 deployerPk = vm.envUint("PRIVATE_KEY");
-        address deployer = vm.addr(deployerPk);
-        address owner = vm.envOr("OWNER", deployer);
-        address treasury = vm.envOr("TREASURY", owner);
-        uint96 marketplaceFeeBps = uint96(vm.envOr("MARKETPLACE_FEE_BPS", uint256(250)));
-        address paymentToken = vm.envOr("PAYMENT_TOKEN", address(0));
-        bool deployStorefront = vm.envOr("DEPLOY_STOREFRONT", false);
+        Config memory cfg = _readConfig();
+        address deployer = cfg.deployer;
+        address owner = cfg.owner;
+        address treasury = cfg.treasury;
 
         // Deploy owned by the deployer so wiring calls succeed, then hand over.
-        vm.startBroadcast(deployerPk);
+        vm.startBroadcast(cfg.deployerPk);
         deployed.registry = new PlucoRegistry(deployer);
-        deployed.marketplace = new PlucoMarketplace(deployer, address(deployed.registry), treasury, marketplaceFeeBps);
+        deployed.marketplace =
+            new PlucoMarketplace(deployer, address(deployed.registry), treasury, cfg.marketplaceFeeBps);
         deployed.factory = new PlucoFactory(deployer, address(deployed.registry), treasury);
         deployed.creatorAttestation = new PlucoCreatorAttestation();
         deployed.registry.setRegistrar(address(deployed.factory), true);
-        if (paymentToken != address(0)) {
-            deployed.marketplace.setPaymentToken(paymentToken, true);
+        if (cfg.paymentToken != address(0)) {
+            deployed.marketplace.setPaymentToken(cfg.paymentToken, true);
         }
-        if (deployStorefront) {
+        if (cfg.deployStorefront) {
             deployed.storefront = new PlucoStorefront(
                 vm.envOr("STOREFRONT_NAME", string("PLUCO Storefront")),
                 vm.envOr("STOREFRONT_SYMBOL", string("PLUCO")),
                 deployer,
-                vm.envAddress("VOUCHER_SIGNER"),
+                cfg.voucherSigner,
                 treasury,
-                uint96(vm.envOr("STOREFRONT_FEE_BPS", uint256(250))),
-                uint96(vm.envOr("STOREFRONT_ROYALTY_BPS", uint256(750))),
-                vm.envOr("STOREFRONT_MAX_SUPPLY", uint256(10_000)),
-                vm.envOr("STOREFRONT_MAX_RANGE_SIZE", uint256(200))
+                cfg.storefrontFeeBps,
+                cfg.storefrontRoyaltyBps,
+                cfg.storefrontMaxSupply,
+                cfg.storefrontMaxRangeSize
             );
         }
         if (owner != deployer) {
             deployed.registry.transferOwnership(owner);
             deployed.marketplace.transferOwnership(owner);
             deployed.factory.transferOwnership(owner);
-            if (deployStorefront) deployed.storefront.transferOwnership(owner);
+            if (cfg.deployStorefront) deployed.storefront.transferOwnership(owner);
         }
         vm.stopBroadcast();
 

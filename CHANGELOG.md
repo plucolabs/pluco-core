@@ -25,6 +25,18 @@ contracts moved to `legacy/` for bytecode verification only.
   voucher hashing defined once in `PlucoVoucherLib`, range checks via
   `PlucoRangeLib`.
 - `PlucoCreatorAttestation`: renamed, unchanged claim semantics.
+- Adversarial comb hardening: collection fee/treasury immutable (creator
+  owner cannot zero or redirect the protocol fee), seller self-buy banned,
+  empty storefront token URI reverts, token URI/supply and sale events
+  settled before receiver callbacks, transient-storage reentrancy guards
+  on every state-changing entry point that makes external calls
+  (including `ownerMint`, factory `create`, marketplace `list`/ETH
+  `makeOffer`, storefront `reserve`), ERC-1271 storefront voucher signer,
+  `withdrawTo` credit rescue, royalty/interface view calls gas-capped,
+  registry/factory paged reads capped at 100 with O(1) artist sync,
+  `DefaultRoyaltyUpdated` event, deploy config validated before broadcast
+  (no truncating casts), `LocalSeed` restricted to chain 31337, manifest
+  rebuild validates chain/addresses and blank env values.
 - Folded in: `packages/types` (`@plucolabs/pluco-types`), unified
   `script/Deploy.s.sol` + `docs/DEPLOY.md` runbook, manifest/verify
   scripts. Removed the broken `art/` deploy scripts and placeholder

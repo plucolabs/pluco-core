@@ -9,6 +9,8 @@ import { PlucoRangeLib } from "../src/libraries/PlucoRangeLib.sol";
 /// @notice Logs the EIP-712 digest and packed range for a voucher from env vars.
 /// Usage: forge script script/EncodeVoucher.s.sol --rpc-url $BASE_RPC_URL
 contract EncodeVoucher is Script {
+    error EnvOutOfRange(string field);
+
     function run() external view {
         PlucoVoucherLib.Voucher memory voucher = PlucoVoucherLib.Voucher({
             creator: vm.envAddress("VOUCHER_CREATOR"),
@@ -19,6 +21,14 @@ contract EncodeVoucher is Script {
             nonce: vm.envUint("VOUCHER_NONCE"),
             buyer: vm.envOr("VOUCHER_BUYER", address(0))
         });
+
+        // Reject values the uint64/uint128 casts below would silently
+        // truncate: the logged digest/packed range must describe the exact
+        // voucher the operator configured.
+        if (vm.envUint("VOUCHER_EXPIRES_AT") > type(uint64).max) revert EnvOutOfRange("VOUCHER_EXPIRES_AT");
+        if (voucher.rangeStart > type(uint128).max) revert EnvOutOfRange("VOUCHER_RANGE_START");
+        if (voucher.rangeEnd > type(uint128).max) revert EnvOutOfRange("VOUCHER_RANGE_END");
+        if (voucher.creator == address(0)) revert EnvOutOfRange("VOUCHER_CREATOR");
 
         uint256 chainId = block.chainid;
         address storefront = vm.envAddress("STOREFRONT_ADDRESS");

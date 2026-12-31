@@ -11,7 +11,9 @@ and writes `deployments/base.json`.
 
 ## Prerequisites
 
-- Foundry (`forge`, `cast`) — version pinned in `.github/workflows/foundry.yml`
+- Foundry (`forge`, `cast`) — CI installs it via
+  `foundry-rs/foundry-toolchain` without a pinned version yet; use a
+  current release locally and expect possible toolchain drift
 - Dependencies installed: `forge install foundry-rs/forge-std@v1.17.0 --no-commit`
   and `forge install OpenZeppelin/openzeppelin-contracts@v5.1.0 --no-commit`
 - A funded deployer key on Base (see cost estimation below)
@@ -40,8 +42,8 @@ Fill `.env` locally; never commit it (it is gitignored):
 ## 2. Estimate the cost before spending
 
 Deployment gas is measured in [`GAS.md`](GAS.md): the core system is
-~9.74M gas of contract creation plus a few small wiring transactions;
-adding the storefront is ~3.04M more. Total cost = gas × gas price, and
+~10.16M gas of contract creation plus a few small wiring transactions;
+adding the storefront is ~3.11M more. Total cost = gas × gas price, and
 Base gas prices move, so estimate live:
 
 ```bash
@@ -65,7 +67,10 @@ real ETH; there is no undo.
 bash scripts/deploy-base.sh
 ```
 
-This builds, broadcasts `script/Deploy.s.sol:Deploy`, and the script writes
+The script validates every config value (owner/treasury non-zero, fee caps
+checked before any truncating cast, payment token has code, storefront
+signer/caps) before broadcasting anything, so a bad `.env` fails without
+spending gas. This builds, broadcasts `script/Deploy.s.sol:Deploy`, and the script writes
 `deployments/base.json` (chain, deployer, owner, treasury, contract
 addresses; `storefront: null` when not deployed). If the manifest is ever
 lost, `node scripts/write-manifest.mjs` rebuilds it from
@@ -77,10 +82,11 @@ lost, `node scripts/write-manifest.mjs` rebuilds it from
 bash scripts/verify-deployment.sh            # defaults to deployments/base.json
 ```
 
-Checks runtime bytecode of every contract against the local artifacts
-(storefront only when present in the manifest), owners, treasury, registry
-pointers, factory registrar wiring, and that the marketplace fee is within
-cap. Then verify sources on BaseScan (optional, needs `BASESCAN_API_KEY`):
+Checks the manifest chain id, runtime bytecode of every contract against
+the local artifacts (storefront only when present in the manifest), owners,
+treasury, registry pointers, factory registrar wiring, and that the
+marketplace/factory/storefront fees and storefront royalty are within cap
+with a voucher signer set. Then verify sources on BaseScan (optional, needs `BASESCAN_API_KEY`):
 
 ```bash
 forge verify-contract --chain 8453 --etherscan-api-key "$BASESCAN_API_KEY" \
@@ -105,7 +111,12 @@ forge verify-contract --chain 8453 --etherscan-api-key "$BASESCAN_API_KEY" \
 Contracts are immutable (no proxies). The owner can rotate `treasury`,
 fees, the marketplace registry pointer, payment-token whitelist, factory
 treasury/fee for future collections, and the storefront voucher signer;
-the marketplace can be paused (refunds/withdrawals stay open). Anything
-beyond that is a replacement deploy + app config cutover — existing
-collections and credits on the old marketplace keep working there until
-withdrawn. See the design decisions in the root README.
+the marketplace can be paused (refunds/withdrawals stay open). Note the
+factory's registry pointer is immutable: pointing the marketplace at a new
+registry without a matching new factory means factory launches keep
+registering in the old registry and will not trade. Fee/treasury changes
+apply to existing listings/offers/ranges at settlement, and signer
+rotation invalidates outstanding vouchers. Anything beyond that is a
+replacement deploy + app config cutover — existing collections and credits
+on the old marketplace keep working there until withdrawn. See the design
+decisions in the root README and the admin-trust notes in `SECURITY.md`.

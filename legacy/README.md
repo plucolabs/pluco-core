@@ -26,7 +26,7 @@ matches this code, without the old names leaking into the current system.
 
 ```bash
 FOUNDRY_SRC=legacy FOUNDRY_OUT=out-legacy \
-FOUNDRY_TEST=/tmp/empty-test FOUNDRY_SCRIPT=/tmp/empty-script \
+FOUNDRY_TEST=/tmp/pluco-empty-test FOUNDRY_SCRIPT=/tmp/pluco-empty-script \
 forge build --force
 # artifacts land in out-legacy/<Contract>.sol/<Contract>.json
 ```

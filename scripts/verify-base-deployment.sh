@@ -17,6 +17,10 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "Python 3 is required for runtime bytecode verification." >&2
   exit 1
 fi
+if ! command -v forge >/dev/null 2>&1; then
+  echo "Foundry forge is required to compile the legacy artifacts." >&2
+  exit 1
+fi
 
 rpc() {
   local method="$1"
@@ -85,13 +89,12 @@ verify_transaction() {
   echo "Verified successful transaction: $label ($tx_hash)"
 }
 
-echo "Verifying legacy PLUCO deployment against Base mainnet RPC: $BASE_RPC_URL"
+# Do not echo the RPC URL: it may embed an API key.
+echo "Verifying legacy PLUCO deployment against Base mainnet RPC."
 # Compile the legacy sources standalone (excluded from the default build).
-if command -v forge >/dev/null 2>&1; then
-  (cd "$ROOT_DIR" && FOUNDRY_SRC=legacy FOUNDRY_OUT=out-legacy \
-    FOUNDRY_TEST=/tmp/pluco-empty-test FOUNDRY_SCRIPT=/tmp/pluco-empty-script \
-    forge build --force >/dev/null)
-fi
+(cd "$ROOT_DIR" && FOUNDRY_SRC=legacy FOUNDRY_OUT=out-legacy \
+  FOUNDRY_TEST=/tmp/pluco-empty-test FOUNDRY_SCRIPT=/tmp/pluco-empty-script \
+  forge build --force >/dev/null)
 chain_id="$(rpc eth_chainId '[]' | tr -d '"')"
 if [[ "$chain_id" != "0x2105" ]]; then
   echo "Expected Base mainnet chain ID 0x2105, received $chain_id" >&2
@@ -196,12 +199,11 @@ fi
 }
 
 royalty_info="$(cast call "$originals" "royaltyInfo(uint256,uint256)(address,uint256)" 1 10000 --rpc-url "$BASE_RPC_URL")"
-if ! grep -qi "$royalty_receiver" <<<"$royalty_info"; then
-  echo "EIP-2981 royalty receiver mismatch: expected $royalty_receiver, received $royalty_info" >&2
-  exit 1
-fi
-if ! grep -q "750" <<<"$royalty_info"; then
-  echo "EIP-2981 royalty amount did not match the manifest's 7.5% rate: $royalty_info" >&2
+royalty_receiver_actual="$(sed -n '1p' <<<"$royalty_info")"
+royalty_amount_actual="$(sed -n '2p' <<<"$royalty_info" | awk '{print $1}')"
+expect_equal "EIP-2981 royalty receiver" "$royalty_receiver_actual" "$royalty_receiver"
+if [[ "$royalty_amount_actual" != "750" ]]; then
+  echo "EIP-2981 royalty amount did not match the manifest's 7.5% rate: $royalty_amount_actual" >&2
   exit 1
 fi
 

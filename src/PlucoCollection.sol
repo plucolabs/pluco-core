@@ -5,7 +5,8 @@ import { ERC721 } from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import { ERC721URIStorage } from "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol";
 import { ERC2981 } from "@openzeppelin/contracts/token/common/ERC2981.sol";
 import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import { ReentrancyGuardTransient } from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import { ERC721Utils } from "@openzeppelin/contracts/token/ERC721/utils/ERC721Utils.sol";
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 
 /**
@@ -22,10 +23,14 @@ import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
  *           the owner withdraws with `withdrawProceeds`.
  *         - `ownerMint` / `ownerMintBatch` mint free to any recipient, ignoring
  *           sale state and wallet limits (studio pieces, collabs, giveaways).
+ *         - Protocol fee and treasury are immutable at deploy: the collection
+ *           owner is the creator, so a mutable fee would let every creator
+ *           zero or redirect the protocol's primary-mint fee. Factory fee
+ *           changes apply to collections created afterwards only.
  *         - Default royalty is capped at 2_000 bps (20%).
  *         - Provenance can be committed exactly once.
  */
-contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, ReentrancyGuard {
+contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, ReentrancyGuardTransient {
     uint96 public constant MAX_FEE_BPS = 1_000;
     uint96 public constant MAX_ROYALTY_BPS = 2_000;
 
@@ -39,8 +44,10 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     string public provenance;
     bool public provenanceFrozen;
 
-    address public treasury;
-    uint96 public feeBps;
+    /// @notice Protocol-fee recipient, fixed at deploy (see contract docs).
+    address public immutable treasury;
+    /// @notice Protocol fee in bps, fixed at deploy (see contract docs).
+    uint96 public immutable feeBps;
 
     mapping(address => uint256) public mintedBy;
     /// @notice Withdrawable protocol-fee credits (pull pattern).
@@ -54,9 +61,9 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     event ProvenanceCommitted(string provenanceHash);
     event ArtMinted(address indexed to, uint256 indexed tokenId, string uri);
     event FeeAccrued(address indexed treasury, uint256 amount);
-    event TreasurySet(address treasury);
-    event FeeSet(uint96 feeBps);
+    event DefaultRoyaltyUpdated(address indexed receiver, uint96 feeBps);
     event Withdrawn(address indexed account, uint256 amount);
+    event WithdrawnTo(address indexed account, address indexed recipient, uint256 amount);
     event ProceedsWithdrawn(address indexed recipient, uint256 amount);
 
     error ZeroAddress();
@@ -65,6 +72,8 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     error WrongPrice(uint256 expected, uint256 sent);
     error WalletLimit(uint256 limit);
     error BadSupply();
+    error EmptyName();
+    error EmptySymbol();
     error FeeTooHigh();
     error RoyaltyTooHigh();
     error EmptyTokenURI();
@@ -86,6 +95,8 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         address treasury_,
         uint96 feeBps_
     ) ERC721(name_, symbol_) Ownable(owner_) {
+        if (bytes(name_).length == 0) revert EmptyName();
+        if (bytes(symbol_).length == 0) revert EmptySymbol();
         if (maxSupply_ == 0) revert BadSupply();
         if (treasury_ == address(0)) revert ZeroAddress();
         if (feeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
@@ -97,6 +108,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         treasury = treasury_;
         feeBps = feeBps_;
         _setDefaultRoyalty(royaltyReceiver_, royaltyBps_);
+        emit DefaultRoyaltyUpdated(royaltyReceiver_, royaltyBps_);
     }
 
     /// @notice Alias of `totalMinted` for ERC-721 supply readers.
@@ -125,7 +137,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     }
 
     /// @notice Mint directly to `to` without payment or wallet limit (owner only).
-    function ownerMint(address to, string calldata uri) external onlyOwner returns (uint256 tokenId) {
+    function ownerMint(address to, string calldata uri) external onlyOwner nonReentrant returns (uint256 tokenId) {
         if (to == address(0)) revert ZeroAddress();
         if (bytes(uri).length == 0) revert EmptyTokenURI();
         if (totalMinted >= maxSupply) revert SoldOut();
@@ -134,7 +146,12 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
 
     /// @notice Mint one token per URI to `to`, in order (owner only). Atomic:
     ///         the whole batch reverts if it would exceed max supply.
-    function ownerMintBatch(address to, string[] calldata uris) external onlyOwner returns (uint256 firstTokenId) {
+    function ownerMintBatch(address to, string[] calldata uris)
+        external
+        onlyOwner
+        nonReentrant
+        returns (uint256 firstTokenId)
+    {
         if (to == address(0)) revert ZeroAddress();
         if (uris.length == 0) revert EmptyBatch();
         if (totalMinted + uris.length > maxSupply) revert SoldOut();
@@ -145,11 +162,16 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         }
     }
 
+    /// @dev Mint, set the URI and emit before the receiver callback, so a
+    ///      contract recipient never observes a token with an empty URI and
+    ///      indexers see ArtMinted before any callback-driven activity. A
+    ///      rejecting receiver still reverts the whole mint atomically.
     function _mintTo(address to, string calldata uri) private returns (uint256 tokenId) {
         tokenId = ++totalMinted;
-        _safeMint(to, tokenId);
+        _mint(to, tokenId);
         _setTokenURI(tokenId, uri);
         emit ArtMinted(to, tokenId, uri);
+        ERC721Utils.checkOnERC721Received(msg.sender, address(0), to, tokenId, "");
     }
 
     /// @notice Open or close the public mint (owner only).
@@ -171,30 +193,31 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     function setDefaultRoyalty(address receiver, uint96 feeNumerator) external onlyOwner {
         if (feeNumerator > MAX_ROYALTY_BPS) revert RoyaltyTooHigh();
         _setDefaultRoyalty(receiver, feeNumerator);
-    }
-
-    /// @notice Update the fee treasury address (owner only).
-    function setTreasury(address treasury_) external onlyOwner {
-        if (treasury_ == address(0)) revert ZeroAddress();
-        treasury = treasury_;
-        emit TreasurySet(treasury_);
-    }
-
-    /// @notice Update the protocol fee in basis points, capped at 1_000 (owner only).
-    function setFeeBps(uint96 feeBps_) external onlyOwner {
-        if (feeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
-        feeBps = feeBps_;
-        emit FeeSet(feeBps_);
+        emit DefaultRoyaltyUpdated(receiver, feeNumerator);
     }
 
     /// @notice Withdraw the caller's accrued protocol-fee credits.
     function withdraw() external nonReentrant {
-        uint256 amount = credits[msg.sender];
+        uint256 amount = _withdrawCredits(payable(msg.sender));
+        emit Withdrawn(msg.sender, amount);
+    }
+
+    /// @notice Withdraw the caller's credits to `recipient` instead of the
+    ///         caller, so a credit holder that cannot receive ETH (a contract
+    ///         without a receive hook) is not stuck forever. Only the caller's
+    ///         own credits can move.
+    function withdrawTo(address payable recipient) external nonReentrant {
+        if (recipient == address(0)) revert ZeroAddress();
+        uint256 amount = _withdrawCredits(recipient);
+        emit WithdrawnTo(msg.sender, recipient, amount);
+    }
+
+    function _withdrawCredits(address payable recipient) private returns (uint256 amount) {
+        amount = credits[msg.sender];
         if (amount == 0) revert NothingToWithdraw();
         credits[msg.sender] = 0;
-        (bool ok,) = payable(msg.sender).call{ value: amount }("");
+        (bool ok,) = recipient.call{ value: amount }("");
         if (!ok) revert TransferFailed();
-        emit Withdrawn(msg.sender, amount);
     }
 
     /// @notice Withdraw accrued primary-mint proceeds to `recipient` (owner only).

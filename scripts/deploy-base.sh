@@ -10,6 +10,14 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+for command in forge cast; do
+  command -v "$command" >/dev/null 2>&1 || { echo "$command is required." >&2; exit 1; }
+done
+case "${DEPLOY_STOREFRONT:-false}" in
+  true|false) ;;
+  *) echo "DEPLOY_STOREFRONT must be true or false, got: ${DEPLOY_STOREFRONT}" >&2; exit 1 ;;
+esac
+
 for key in BASE_RPC_URL PRIVATE_KEY; do
   if [ -z "${!key:-}" ]; then
     echo "Missing required env var: $key" >&2
@@ -32,5 +40,9 @@ forge script script/Deploy.s.sol:Deploy \
   --rpc-url "$BASE_RPC_URL" \
   --broadcast
 
-echo "Manifest written to deployments/base.json"
+if [ "${WRITE_MANIFEST:-true}" = "false" ]; then
+  echo "WRITE_MANIFEST=false: no manifest written; rebuild with node scripts/write-manifest.mjs"
+else
+  echo "Manifest written to deployments/base.json"
+fi
 echo "Next: bash scripts/verify-deployment.sh"

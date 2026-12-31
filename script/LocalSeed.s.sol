@@ -9,11 +9,15 @@ import { PlucoMarketplace } from "../src/PlucoMarketplace.sol";
 
 /// @notice Local verification seed: deploys the system, launches a collection
 /// through the factory (registered atomically) and lists one piece so the
-/// gallery read layer can be exercised end to end. Local chains only by
-/// convention; use script/Deploy.s.sol for Base mainnet.
+/// gallery read layer can be exercised end to end. Local chain 31337 only,
+/// enforced below so a stray mainnet RPC cannot turn the seed into a real
+/// deployment; use script/Deploy.s.sol for Base mainnet.
 ///   DEPLOYER_KEY=... forge script script/LocalSeed.s.sol --rpc-url <rpc> --broadcast
 contract LocalSeed is Script {
+    error WrongChain(uint256 chainId);
+
     function run() external {
+        if (block.chainid != 31337) revert WrongChain(block.chainid);
         uint256 pk = vm.envUint("DEPLOYER_KEY");
         address deployer = vm.addr(pk);
 

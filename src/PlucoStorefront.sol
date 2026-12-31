@@ -5,9 +5,10 @@ import { ERC721 } from "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import { ERC721URIStorage } from "@openzeppelin/contracts/token/ERC721/extensions/ERC721URIStorage.sol";
 import { ERC2981 } from "@openzeppelin/contracts/token/common/ERC2981.sol";
 import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import { ReentrancyGuardTransient } from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
+import { ERC721Utils } from "@openzeppelin/contracts/token/ERC721/utils/ERC721Utils.sol";
+import { SignatureChecker } from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import { EIP712 } from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
-import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { PlucoVoucherLib } from "./libraries/PlucoVoucherLib.sol";
 import { PlucoRangeLib } from "./libraries/PlucoRangeLib.sol";
@@ -24,12 +25,19 @@ import { PlucoRangeLib } from "./libraries/PlucoRangeLib.sol";
  *         EIP-2981 royalties map minted tokens back to their creator.
  *         Vouchers can be invalidated by the owner.
  *
+ *         The voucher signer may be an EOA or an ERC-1271 contract wallet.
+ *         Rotating the signer invalidates every outstanding voucher signed
+ *         by the previous signer. Fee/royalty changes apply to mints from
+ *         already-reserved ranges (not snapshotted in the voucher), and an
+ *         expired or invalidated range's unminted token ids are never
+ *         reusable: the signer must reserve fresh ids.
+ *
  *         Voucher hashing is defined once in {PlucoVoucherLib}; range length
  *         and containment checks use {PlucoRangeLib}. Overlap on reserve is
  *         checked per token id (bounded by `maxRangeSize`) instead of scanning
  *         every existing range, which would grow without bound.
  */
-contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, ReentrancyGuard, EIP712 {
+contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, ReentrancyGuardTransient, EIP712 {
     struct Range {
         bytes32 voucherHash;
         address creator;
@@ -46,9 +54,10 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     uint256 public immutable maxSupply;
     uint256 public immutable maxRangeSize;
 
+    // Packed two per slot: voucherSigner+feeBps, treasury+royaltyBps.
     address public voucherSigner;
-    address public treasury;
     uint96 public feeBps;
+    address public treasury;
     uint96 public royaltyBps;
 
     uint256 public totalSupply;
@@ -89,6 +98,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     event FeeSet(uint96 feeBps);
     event RoyaltySet(uint96 royaltyBps);
     event Withdrawn(address indexed account, uint256 amount);
+    event WithdrawnTo(address indexed account, address indexed recipient, uint256 amount);
 
     error ZeroAddress();
     error FeeTooHigh();
@@ -112,6 +122,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     error CapReached();
     error NotVoucherBuyer();
     error NothingToWithdraw();
+    error EmptyTokenURI();
     error TransferFailed();
 
     constructor(
@@ -129,7 +140,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         if (feeBps_ > 1_000) revert FeeTooHigh();
         if (royaltyBps_ > 2_000) revert RoyaltyTooHigh();
         if (maxSupply_ == 0 || maxSupply_ > type(uint128).max) revert BadSupply();
-        if (maxRangeSize_ == 0) revert BadRangeSize();
+        if (maxRangeSize_ == 0 || maxRangeSize_ > maxSupply_) revert BadRangeSize();
 
         voucherSigner = voucherSigner_;
         treasury = treasury_;
@@ -155,6 +166,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     /// @return rangeId Id of the newly reserved range.
     function reserve(PlucoVoucherLib.Voucher calldata voucher, bytes calldata signature)
         external
+        nonReentrant
         returns (uint256 rangeId)
     {
         bytes32 voucherHash = hashVoucher(voucher);
@@ -162,7 +174,9 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         if (invalidatedVouchers[voucherHash]) revert VoucherIsInvalidated();
         if (usedVouchers[voucherHash]) revert VoucherAlreadyUsed();
         if (usedNonces[voucher.nonce]) revert NonceAlreadyUsed();
-        if (ECDSA.recover(_hashTypedDataV4(voucherHash), signature) != voucherSigner) revert InvalidSigner();
+        if (!SignatureChecker.isValidSignatureNow(voucherSigner, _hashTypedDataV4(voucherHash), signature)) {
+            revert InvalidSigner();
+        }
 
         if (voucher.creator == address(0)) revert ZeroAddress();
         if (voucher.price == 0) revert BadPrice();
@@ -226,6 +240,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
             revert TokenOutOfRange();
         }
         if (mintedToken[tokenId]) revert TokenAlreadyMinted();
+        if (bytes(tokenURI_).length == 0) revert EmptyTokenURI();
         if (msg.value != range.price) revert WrongValue(range.price, msg.value);
 
         mintedToken[tokenId] = true;
@@ -236,14 +251,18 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         if (fee > 0) credits[treasury] += fee;
         if (proceeds > 0) credits[range.creator] += proceeds;
 
-        _safeMint(msg.sender, tokenId);
+        // Mint, set URI/supply and emit before the receiver callback, so a
+        // contract buyer never observes an empty URI or stale totalSupply
+        // and indexers order the mint ahead of callback-driven activity. A
+        // rejecting receiver still reverts the whole purchase atomically.
+        _mint(msg.sender, tokenId);
         _setTokenURI(tokenId, tokenURI_);
         unchecked {
             ++totalSupply;
         }
-
         emit Mint(tokenId, msg.sender, range.creator, range.price, fee);
         emit VoucherRedeemed(range.voucherHash, rangeId, tokenId, msg.sender, range.creator, range.price, fee);
+        ERC721Utils.checkOnERC721Received(msg.sender, address(0), msg.sender, tokenId, "");
     }
 
     /// @notice Invalidate voucher hashes; blocks future reserve and further mints from reserved ranges.
@@ -260,12 +279,25 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
 
     /// @notice Withdraw the caller's accrued sale proceeds and fees.
     function withdraw() external nonReentrant {
-        uint256 amount = credits[msg.sender];
+        uint256 amount = _withdrawCredits(payable(msg.sender));
+        emit Withdrawn(msg.sender, amount);
+    }
+
+    /// @notice Withdraw the caller's credits to `recipient`, so a credit
+    ///         holder that cannot receive ETH is not stuck forever. Only the
+    ///         caller's own credits can move.
+    function withdrawTo(address payable recipient) external nonReentrant {
+        if (recipient == address(0)) revert ZeroAddress();
+        uint256 amount = _withdrawCredits(recipient);
+        emit WithdrawnTo(msg.sender, recipient, amount);
+    }
+
+    function _withdrawCredits(address payable recipient) private returns (uint256 amount) {
+        amount = credits[msg.sender];
         if (amount == 0) revert NothingToWithdraw();
         credits[msg.sender] = 0;
-        (bool ok,) = payable(msg.sender).call{ value: amount }("");
+        (bool ok,) = recipient.call{ value: amount }("");
         if (!ok) revert TransferFailed();
-        emit Withdrawn(msg.sender, amount);
     }
 
     /// @notice Update the address allowed to sign vouchers (owner only).

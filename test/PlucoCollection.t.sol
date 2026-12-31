@@ -60,14 +60,24 @@ contract PlucoCollectionTest is Test {
         new PlucoCollection("Pluco Originals", "PLUCO", 2, PRICE, 1, address(this), artist, 750, address(0), 250);
     }
 
-    function test_RevertWhen_TreasuryIsSetToZero() public {
-        vm.expectRevert(PlucoCollection.ZeroAddress.selector);
-        collection.setTreasury(address(0));
+    function test_RevertWhen_NameOrSymbolIsEmpty() public {
+        vm.expectRevert(PlucoCollection.EmptyName.selector);
+        new PlucoCollection("", "PLUCO", 2, PRICE, 1, address(this), artist, 750, treasury, 250);
+        vm.expectRevert(PlucoCollection.EmptySymbol.selector);
+        new PlucoCollection("Pluco Originals", "", 2, PRICE, 1, address(this), artist, 750, treasury, 250);
     }
 
-    function test_RevertWhen_FeeExceedsTenPercent() public {
-        vm.expectRevert(PlucoCollection.FeeTooHigh.selector);
-        collection.setFeeBps(1_001);
+    function test_FeeTermsAreImmutableForTheCreatorOwner() public {
+        // The collection owner is the creator: there is deliberately no
+        // setTreasury/setFeeBps, so the protocol fee cannot be zeroed or
+        // redirected after launch. Terms only change via a new collection.
+        assertEq(collection.treasury(), treasury);
+        assertEq(collection.feeBps(), 250);
+        collection.transferOwnership(artist);
+        vm.prank(buyer);
+        collection.mint{ value: PRICE }("ipfs://piece-1");
+        assertEq(collection.credits(treasury), 0.025 ether);
+        assertEq(collection.credits(artist), 0);
     }
 
     function test_RevertWhen_MintingBeforeSaleOpens() public {
@@ -223,25 +233,30 @@ contract PlucoCollectionTest is Test {
         collection.setSaleOpen(false);
     }
 
-    function test_SetFeeBpsAppliesToNextMint() public {
-        collection.setFeeBps(500);
-        assertEq(collection.feeBps(), 500);
+    function test_ConstructorFeeAppliesToMint() public {
+        PlucoCollection target =
+            new PlucoCollection("Pluco Originals", "PLUCO", 2, PRICE, 1, address(this), artist, 750, treasury, 500);
+        target.setSaleOpen(true);
+        assertEq(target.feeBps(), 500);
 
         vm.prank(buyer);
-        collection.mint{ value: PRICE }("ipfs://piece-1");
-        assertEq(collection.credits(treasury), 0.05 ether);
-        assertEq(collection.proceedsBalance(), 0.95 ether);
+        target.mint{ value: PRICE }("ipfs://piece-1");
+        assertEq(target.credits(treasury), 0.05 ether);
+        assertEq(target.proceedsBalance(), 0.95 ether);
     }
 
-    function test_SetTreasuryRedirectsFutureFeeCredits() public {
+    function test_ConstructorTreasuryReceivesFeeCredits() public {
         address nextTreasury = makeAddr("nextTreasury");
-        collection.setTreasury(nextTreasury);
-        assertEq(collection.treasury(), nextTreasury);
+        PlucoCollection target = new PlucoCollection(
+            "Pluco Originals", "PLUCO", 2, PRICE, 1, address(this), artist, 750, nextTreasury, 250
+        );
+        target.setSaleOpen(true);
+        assertEq(target.treasury(), nextTreasury);
 
         vm.prank(buyer);
-        collection.mint{ value: PRICE }("ipfs://piece-1");
-        assertEq(collection.credits(nextTreasury), 0.025 ether);
-        assertEq(collection.credits(treasury), 0);
+        target.mint{ value: PRICE }("ipfs://piece-1");
+        assertEq(target.credits(nextTreasury), 0.025 ether);
+        assertEq(target.credits(treasury), 0);
     }
 
     function test_RevertWhen_WithdrawingWithNoCredit() public {

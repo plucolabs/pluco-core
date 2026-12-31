@@ -2,7 +2,7 @@
 pragma solidity 0.8.26;
 
 import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import { ReentrancyGuardTransient } from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import { Pausable } from "@openzeppelin/contracts/utils/Pausable.sol";
 import { IERC721 } from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -29,9 +29,15 @@ import { IPlucoRegistry } from "./interfaces/IPlucoRegistry.sol";
  *           Whitelisting is checked when a listing/offer is created; disabling a
  *           token afterwards does not trap existing escrow (pause to halt sales).
  *         - NFT delivery is `safeTransferFrom`; a buyer contract that cannot
- *           receive ERC-721 cannot silently buy.
+ *           receive ERC-721 cannot silently buy. A seller cannot buy their
+ *           own listing (wash sale), mirroring the offer self-accept ban.
+ *         - Listings have no expiry: a seller who transfers a listed token
+ *           away and later reacquires it (approval intact) makes the stale
+ *           listing buyable again at its old price. Sellers must `cancel`.
+ *         - Fee/treasury changes apply to settlement of existing listings
+ *           and offers; they are not snapshotted at creation.
  */
-contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
+contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     using SafeERC20 for IERC20;
 
     uint96 public constant MAX_FEE_BPS = 500;
@@ -95,6 +101,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
         address paymentToken
     );
     event Withdrawn(address indexed account, uint256 amount, address paymentToken);
+    event WithdrawnTo(address indexed account, address indexed recipient, uint256 amount, address paymentToken);
     event OfferMade(
         uint256 indexed offerId,
         address indexed collection,
@@ -141,6 +148,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
     error OfferExpiredError();
     error OfferNotExpired();
     error BidderCannotAccept();
+    error SellerCannotBuy();
     error OfferPageTooLarge();
 
     constructor(address owner_, address registry_, address treasury_, uint96 feeBps_) Ownable(owner_) {
@@ -164,6 +172,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
     /// @notice List a token for native ETH.
     function list(address collection, uint256 tokenId, uint256 price)
         external
+        nonReentrant
         whenNotPaused
         returns (uint256 listingId)
     {
@@ -173,6 +182,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
     /// @notice List a token for a whitelisted ERC-20 (`paymentToken != address(0)`).
     function list(address collection, uint256 tokenId, uint256 price, address paymentToken)
         external
+        nonReentrant
         whenNotPaused
         returns (uint256 listingId)
     {
@@ -241,6 +251,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
             revert WrongValue(0);
         }
 
+        if (msg.sender == seller) revert SellerCannotBuy();
         // Registry delisting must also disable previously created listings.
         if (!registry.isActive(collection)) revert NotRegistered();
         // Listings are non-custodial: the seller must still own the NFT.
@@ -256,9 +267,10 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
         _credit(paymentToken, seller, sellerProceeds);
 
         if (paymentToken != address(0)) _pullExact(paymentToken, msg.sender, price);
-        IERC721(collection).safeTransferFrom(seller, msg.sender, tokenId);
-
+        // Emit before the receiver callback so indexers order the sale ahead
+        // of any callback-driven activity; a failed transfer reverts it all.
         emit Sold(listingId, msg.sender, price, royalty, fee, paymentToken);
+        IERC721(collection).safeTransferFrom(seller, msg.sender, tokenId);
     }
 
     // ----------------------------------------------------------------- offers
@@ -267,6 +279,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
     function makeOffer(address collection, uint256 tokenId, uint64 expiresAt)
         external
         payable
+        nonReentrant
         whenNotPaused
         returns (uint256 offerId)
     {
@@ -347,8 +360,8 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
         _credit(paymentToken, royaltyReceiver, royalty);
         _credit(paymentToken, msg.sender, sellerProceeds);
 
-        IERC721(collection).safeTransferFrom(msg.sender, bidder, tokenId);
         emit OfferAccepted(offerId, msg.sender, amount, royalty, fee, paymentToken);
+        IERC721(collection).safeTransferFrom(msg.sender, bidder, tokenId);
     }
 
     function getOfferCount(address collection, uint256 tokenId) external view returns (uint256) {
@@ -374,29 +387,47 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
 
     /// @notice Withdraw the caller's ETH credits.
     function withdraw() external nonReentrant {
-        _withdraw(address(0));
+        _withdraw(address(0), msg.sender);
     }
 
     /// @notice Withdraw the caller's credits in `paymentToken` (address(0) = ETH).
     function withdraw(address paymentToken) external nonReentrant {
-        _withdraw(paymentToken);
+        _withdraw(paymentToken, msg.sender);
     }
 
-    function _withdraw(address paymentToken) private {
+    /// @notice Withdraw the caller's ETH credits to `recipient`, so a credit
+    ///         holder that cannot receive ETH is not stuck forever. Only the
+    ///         caller's own credits can move.
+    function withdrawTo(address recipient) external nonReentrant {
+        _withdrawTo(address(0), recipient);
+    }
+
+    /// @notice Withdraw the caller's credits in `paymentToken` to `recipient`
+    ///         (address(0) = ETH); see `withdrawTo(address)`.
+    function withdrawTo(address paymentToken, address recipient) external nonReentrant {
+        _withdrawTo(paymentToken, recipient);
+    }
+
+    function _withdrawTo(address paymentToken, address recipient) private {
+        if (recipient == address(0)) revert ZeroAddress();
+        uint256 amount = _withdraw(paymentToken, recipient);
+        emit WithdrawnTo(msg.sender, recipient, amount, paymentToken);
+    }
+
+    function _withdraw(address paymentToken, address recipient) private returns (uint256 amount) {
         if (paymentToken == address(0)) {
-            uint256 amount = credits[msg.sender];
+            amount = credits[msg.sender];
             if (amount == 0) revert NothingToWithdraw();
             credits[msg.sender] = 0;
-            (bool ok,) = payable(msg.sender).call{ value: amount }("");
+            (bool ok,) = payable(recipient).call{ value: amount }("");
             if (!ok) revert TransferFailed();
-            emit Withdrawn(msg.sender, amount, address(0));
         } else {
-            uint256 amount = tokenCredits[paymentToken][msg.sender];
+            amount = tokenCredits[paymentToken][msg.sender];
             if (amount == 0) revert NothingToWithdraw();
             tokenCredits[paymentToken][msg.sender] = 0;
-            IERC20(paymentToken).safeTransfer(msg.sender, amount);
-            emit Withdrawn(msg.sender, amount, paymentToken);
+            IERC20(paymentToken).safeTransfer(recipient, amount);
         }
+        if (recipient == msg.sender) emit Withdrawn(msg.sender, amount, paymentToken);
     }
 
     // -------------------------------------------------------------------- admin
@@ -483,8 +514,12 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
         view
         returns (address receiver, uint256 royalty)
     {
-        (bool supportsCall, bytes memory supportsData) =
-            collection.staticcall(abi.encodeWithSignature("supportsInterface(bytes4)", bytes4(0x2a55205a)));
+        // Gas-capped: a hostile collection must not burn the buyer's whole
+        // transaction budget inside a view call. Legitimate EIP-165/EIP-2981
+        // answers cost a few thousand gas; 250k is generous headroom.
+        (bool supportsCall, bytes memory supportsData) = collection.staticcall{ gas: 250_000 }(
+            abi.encodeWithSignature("supportsInterface(bytes4)", bytes4(0x2a55205a))
+        );
         if (!supportsCall || supportsData.length != 32) revert InvalidInterfaceResponse();
 
         uint256 supportedWord;
@@ -494,8 +529,9 @@ contract PlucoMarketplace is Ownable, ReentrancyGuard, Pausable {
         if (supportedWord > 1) revert InvalidInterfaceResponse();
         if (supportedWord == 0) return (address(0), 0);
 
-        (bool royaltyCall, bytes memory royaltyData) =
-            collection.staticcall(abi.encodeWithSignature("royaltyInfo(uint256,uint256)", tokenId, salePrice));
+        (bool royaltyCall, bytes memory royaltyData) = collection.staticcall{ gas: 250_000 }(
+            abi.encodeWithSignature("royaltyInfo(uint256,uint256)", tokenId, salePrice)
+        );
         if (!royaltyCall || royaltyData.length != 64) revert RoyaltyQueryFailed();
 
         uint256 receiverWord;

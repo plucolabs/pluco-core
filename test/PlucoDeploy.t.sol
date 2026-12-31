@@ -135,6 +135,21 @@ contract PlucoDeployTest is Test {
         assertTrue(withStorefront.marketplace.allowedPaymentTokens(address(token)));
         vm.setEnv("DEPLOY_STOREFRONT", "false");
         vm.setEnv("PAYMENT_TOKEN", vm.toString(address(0)));
+
+        // Config is validated before anything broadcasts: a zero OWNER and
+        // a fee that would truncate through uint96 both revert up front.
+        vm.setEnv("OWNER", vm.toString(address(0)));
+        vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "OWNER"));
+        deploy.run();
+        vm.setEnv("OWNER", vm.toString(deployer));
+        vm.setEnv("MARKETPLACE_FEE_BPS", vm.toString(uint256(2) ** 96 + 250));
+        vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "MARKETPLACE_FEE_BPS"));
+        deploy.run();
+        vm.setEnv("MARKETPLACE_FEE_BPS", "250");
+        vm.setEnv("PAYMENT_TOKEN", vm.toString(makeAddr("notAContract")));
+        vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "PAYMENT_TOKEN"));
+        deploy.run();
+        vm.setEnv("PAYMENT_TOKEN", vm.toString(address(0)));
     }
 
     function test_DeployScriptRejectsNonBaseChain() public {
@@ -147,7 +162,14 @@ contract PlucoDeployTest is Test {
     function test_LocalSeedDeploysAndLists() public {
         vm.setEnv("DEPLOYER_KEY", vm.toString(DEPLOYER_PK));
         vm.deal(vm.addr(DEPLOYER_PK), 1 ether);
-        new LocalSeed().run();
+        // The seed refuses non-local chains so a stray mainnet RPC cannot
+        // turn it into a real deployment.
+        vm.chainId(8453);
+        LocalSeed seed = new LocalSeed();
+        vm.expectRevert(abi.encodeWithSelector(LocalSeed.WrongChain.selector, 8453));
+        seed.run();
+        vm.chainId(31337);
+        seed.run();
     }
 
     function test_EncodeVoucherLogsDigest() public {
@@ -159,5 +181,16 @@ contract PlucoDeployTest is Test {
         vm.setEnv("VOUCHER_NONCE", "7");
         vm.setEnv("STOREFRONT_ADDRESS", vm.toString(makeAddr("storefront")));
         new EncodeVoucher().run();
+
+        // Values that the uint64/uint128 casts would truncate are rejected.
+        EncodeVoucher encoder = new EncodeVoucher();
+        vm.setEnv("VOUCHER_EXPIRES_AT", vm.toString(uint256(type(uint64).max) + 1));
+        vm.expectRevert(abi.encodeWithSelector(EncodeVoucher.EnvOutOfRange.selector, "VOUCHER_EXPIRES_AT"));
+        encoder.run();
+        vm.setEnv("VOUCHER_EXPIRES_AT", "2000000000");
+        vm.setEnv("VOUCHER_RANGE_END", vm.toString(uint256(type(uint128).max) + 1));
+        vm.expectRevert(abi.encodeWithSelector(EncodeVoucher.EnvOutOfRange.selector, "VOUCHER_RANGE_END"));
+        encoder.run();
+        vm.setEnv("VOUCHER_RANGE_END", "3");
     }
 }

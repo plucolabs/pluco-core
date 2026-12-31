@@ -110,12 +110,16 @@ contract PlucoCreatorAttestation is EIP712 {
             revert ClaimExpired();
         }
 
+        // Consume the nonce before the ERC-1271 external call, so a contract
+        // creator cannot reenter `attest` with the same authorization during
+        // signature validation and duplicate the claim/events. An invalid
+        // signature reverts, rolling the nonce back.
+        nonces[authorization.creator] = authorization.nonce + 1;
         bytes32 digest = claimDigest(authorization);
         if (!SignatureChecker.isValidSignatureNow(authorization.creator, digest, signature)) {
             revert InvalidSignature();
         }
 
-        nonces[authorization.creator] = authorization.nonce + 1;
         id = claimId(authorization.collection, authorization.tokenId, authorization.creator, authorization.nonce);
         bytes32 key = keccak256(abi.encode(authorization.collection, authorization.tokenId, authorization.creator));
         bytes32 previousId = _latestClaimIds[key];
@@ -255,8 +259,9 @@ contract PlucoCreatorAttestation is EIP712 {
     }
 
     function _supportsERC721(address collection) private view returns (bool) {
-        (bool ok, bytes memory result) =
-            collection.staticcall(abi.encodeWithSelector(IERC165.supportsInterface.selector, ERC721_INTERFACE_ID));
+        (bool ok, bytes memory result) = collection.staticcall{ gas: 250_000 }(
+            abi.encodeWithSelector(IERC165.supportsInterface.selector, ERC721_INTERFACE_ID)
+        );
         if (!ok || result.length != 32) return false;
         uint256 supported;
         assembly {
@@ -266,7 +271,8 @@ contract PlucoCreatorAttestation is EIP712 {
     }
 
     function _tokenExists(address collection, uint256 tokenId) private view returns (bool) {
-        (bool ok, bytes memory result) = collection.staticcall(abi.encodeWithSignature("ownerOf(uint256)", tokenId));
+        (bool ok, bytes memory result) =
+            collection.staticcall{ gas: 250_000 }(abi.encodeWithSignature("ownerOf(uint256)", tokenId));
         if (!ok || result.length != 32) return false;
         uint256 ownerWord;
         assembly {

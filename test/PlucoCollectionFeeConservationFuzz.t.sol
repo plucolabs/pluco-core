@@ -7,18 +7,17 @@ import { PlucoCollection } from "../src/PlucoCollection.sol";
 contract CollectionFeeConservationFuzzTest is Test {
     address buyer = makeAddr("buyer");
     address treasury = makeAddr("treasury");
-    PlucoCollection collection;
 
-    function setUp() public {
+    function _collectionWithFee(uint96 feeBps) internal returns (PlucoCollection collection) {
         collection = new PlucoCollection(
-            "Originals", "PLUCO", 10, 1 ether, 3, address(this), address(this), 750, treasury, 250
+            "Originals", "PLUCO", 10, 1 ether, 3, address(this), address(this), 750, treasury, feeBps
         );
         collection.setSaleOpen(true);
     }
 
     function testFuzz_MintFeeAndProceedsConserveValue(uint96 rawFee) public {
         uint96 feeBps = uint96(bound(uint256(rawFee), 0, 1000));
-        collection.setFeeBps(feeBps);
+        PlucoCollection collection = _collectionWithFee(feeBps);
         vm.deal(buyer, 1 ether);
         vm.prank(buyer);
         collection.mint{ value: 1 ether }("ipfs://fuzz");
@@ -35,7 +34,7 @@ contract CollectionFeeConservationFuzzTest is Test {
 
     function testFuzz_OwnerMintDoesNotAlterSaleAccounting(uint96 rawFee) public {
         uint96 feeBps = uint96(bound(uint256(rawFee), 0, 1000));
-        collection.setFeeBps(feeBps);
+        PlucoCollection collection = _collectionWithFee(feeBps);
         collection.ownerMint(buyer, "ipfs://reserved");
         assertEq(collection.totalMinted(), 1);
         assertEq(collection.mintedBy(buyer), 0);

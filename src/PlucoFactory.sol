@@ -2,6 +2,7 @@
 pragma solidity 0.8.26;
 
 import { Ownable } from "@openzeppelin/contracts/access/Ownable.sol";
+import { ReentrancyGuardTransient } from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import { PlucoCollection } from "./PlucoCollection.sol";
 import { PlucoRegistry } from "./PlucoRegistry.sol";
 
@@ -22,7 +23,7 @@ import { PlucoRegistry } from "./PlucoRegistry.sol";
  *         (`registry.setRegistrar(factory, true)`, done by the deploy script);
  *         otherwise `create` reverts atomically and nothing is deployed.
  */
-contract PlucoFactory is Ownable {
+contract PlucoFactory is Ownable, ReentrancyGuardTransient {
     uint96 public constant DEFAULT_FEE_BPS = 250;
     uint256 public constant DEFAULT_MAX_SUPPLY = 200;
 
@@ -52,7 +53,9 @@ contract PlucoFactory is Ownable {
     error ZeroAddress();
     error InvalidRegistry();
     error EmptyName();
+    error EmptySymbol();
     error FeeTooHigh();
+    error PageTooLarge();
 
     constructor(address owner_, address registry_, address treasury_) Ownable(owner_) {
         if (registry_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
@@ -70,7 +73,7 @@ contract PlucoFactory is Ownable {
      *        non-empty, token 1 is minted to the creator in the same tx).
      * @return collection Address of the created, registered collection.
      */
-    function create(CreateParams calldata params) external returns (address collection) {
+    function create(CreateParams calldata params) external nonReentrant returns (address collection) {
         return _create(params);
     }
 
@@ -81,6 +84,7 @@ contract PlucoFactory is Ownable {
      */
     function create(string calldata name_, string calldata symbol_, uint96 royaltyBps_, string calldata firstTokenURI_)
         external
+        nonReentrant
         returns (address collection)
     {
         if (bytes(firstTokenURI_).length == 0) revert PlucoCollection.EmptyTokenURI();
@@ -95,6 +99,7 @@ contract PlucoFactory is Ownable {
 
     function _create(CreateParams memory params) private returns (address collection) {
         if (bytes(params.name).length == 0) revert EmptyName();
+        if (bytes(params.symbol).length == 0) revert EmptySymbol();
         address creator = msg.sender;
         collection = _deploy(params, creator);
         registry.registerFor(collection, creator, params.name, params.category, params.metadataURI);
@@ -131,8 +136,25 @@ contract PlucoFactory is Ownable {
     }
 
     /// @notice Collections created by `creator`, in creation order.
+    /// @dev Unbounded: prefer `collectionsByCreatorPage` for creators with
+    ///      many launches so RPC responses stay bounded.
     function collectionsByCreator(address creator) external view returns (address[] memory) {
         return _byCreator[creator];
+    }
+
+    /// @notice Paginated collections created by `creator` (max 100 per page).
+    function collectionsByCreatorPage(address creator, uint256 offset, uint256 limit)
+        external
+        view
+        returns (address[] memory out)
+    {
+        address[] storage all = _byCreator[creator];
+        if (offset >= all.length || limit == 0) return new address[](0);
+        if (limit > 100) revert PageTooLarge();
+        uint256 remaining = all.length - offset;
+        uint256 count = limit < remaining ? limit : remaining;
+        out = new address[](count);
+        for (uint256 i; i < count; ++i) out[i] = all[offset + i];
     }
 
     /// @notice Treasury for collections created from now on (owner only).
@@ -144,7 +166,7 @@ contract PlucoFactory is Ownable {
 
     /// @notice Primary-mint fee for collections created from now on, cap 1_000.
     function setFeeBps(uint96 feeBps_) external onlyOwner {
-        if (feeBps_ > 1_000) revert FeeTooHigh();
+        if (feeBps_ > 1_000) revert FeeTooHigh(); // PlucoCollection.MAX_FEE_BPS
         feeBps = feeBps_;
         emit FeeSet(feeBps_);
     }

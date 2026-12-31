@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { buildManifest } from "./write-manifest.mjs";
 
 const addr = (n) => `0x${String(n).repeat(40)}`;
+const deployerAddr = `0x${"d".repeat(40)}`;
 const create = (contractName, n) => ({
   transactionType: "CREATE",
   contractName,
   contractAddress: addr(n),
   transactionHash: `0xtx${n}`,
-  transaction: { from: "0xDeployer" },
+  transaction: { from: deployerAddr },
 });
 
 const fullBroadcast = {
@@ -24,12 +25,12 @@ const fullBroadcast = {
 };
 
 test("builds the unified manifest with every contract and tx hash", () => {
-  const manifest = buildManifest(fullBroadcast, { OWNER: "0xOwner", TREASURY: "0xTreasury" });
+  const manifest = buildManifest(fullBroadcast, { OWNER: addr("a"), TREASURY: addr("b") });
   assert.equal(manifest.chainId, 8453);
   assert.equal(manifest.network, "Base mainnet");
-  assert.equal(manifest.deployer, "0xDeployer");
-  assert.equal(manifest.owner, "0xOwner");
-  assert.equal(manifest.treasury, "0xTreasury");
+  assert.equal(manifest.deployer, deployerAddr);
+  assert.equal(manifest.owner, addr("a"));
+  assert.equal(manifest.treasury, addr("b"));
   assert.equal(manifest.contracts.registry, addr(1));
   assert.equal(manifest.contracts.marketplace, addr(2));
   assert.equal(manifest.contracts.factory, addr(3));
@@ -37,6 +38,7 @@ test("builds the unified manifest with every contract and tx hash", () => {
   assert.equal(manifest.contracts.storefront, addr(5));
   assert.equal(manifest.transactions.factory, "0xtx3");
   assert.match(manifest.deployedAt, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(typeof manifest.deployedAtUnix, "number");
 });
 
 test("storefront is optional and becomes null when absent", () => {
@@ -49,7 +51,7 @@ test("storefront is optional and becomes null when absent", () => {
   const manifest = buildManifest(broadcast);
   assert.equal(manifest.contracts.storefront, null);
   assert.equal(manifest.transactions.storefront, null);
-  assert.equal(manifest.owner, "0xDeployer");
+  assert.equal(manifest.owner, deployerAddr);
 });
 
 test("throws when a required contract CREATE is missing", () => {
@@ -68,4 +70,28 @@ test("throws when a required contract CREATE is missing", () => {
     );
   }
   assert.throws(() => buildManifest({}), /No CREATE transaction for PlucoRegistry/);
+});
+
+test("blank OWNER/TREASURY env values fall back to the deployer", () => {
+  const manifest = buildManifest(fullBroadcast, { OWNER: "", TREASURY: "  " });
+  assert.equal(manifest.owner, deployerAddr);
+  assert.equal(manifest.treasury, deployerAddr);
+});
+
+test("rejects a broadcast from another chain", () => {
+  assert.throws(
+    () => buildManifest({ ...fullBroadcast, chain: 31337 }),
+    /not Base mainnet/,
+  );
+});
+
+test("rejects malformed owner and contract addresses", () => {
+  assert.throws(() => buildManifest(fullBroadcast, { OWNER: "0xOwner" }), /Invalid owner/);
+  const bad = {
+    chain: 8453,
+    transactions: fullBroadcast.transactions.map((tx) =>
+      tx.contractName === "PlucoFactory" ? { ...tx, contractAddress: "0x123" } : tx,
+    ),
+  };
+  assert.throws(() => buildManifest(bad), /Invalid contract address for PlucoFactory/);
 });

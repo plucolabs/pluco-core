@@ -42,6 +42,10 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     mapping(address => Collection) private _collections;
     address[] private _all;
     mapping(address => address[]) private _byArtist;
+    /// @dev collection => index in `_byArtist[artist]`, so `syncArtist`
+    ///      removal is O(1) instead of a scan that grows with the artist's
+    ///      collection count.
+    mapping(address => uint256) private _artistIndex;
 
     /// @notice Contracts allowed to call `registerFor` (e.g. PlucoFactory).
     mapping(address => bool) public registrars;
@@ -64,6 +68,7 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     error AlreadyRegistered(address collection);
     error NotFound(address collection);
     error EmptyName();
+    error PageTooLarge();
 
     constructor(address owner_) Ownable(owner_) { }
 
@@ -122,6 +127,7 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
             active: true
         });
         _all.push(collection);
+        _artistIndex[collection] = _byArtist[artist].length;
         _byArtist[artist].push(collection);
 
         emit CollectionRegistered(collection, artist, name, category);
@@ -140,6 +146,7 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
         if (previous != artist) {
             item.artist = artist;
             _removeArtistCollection(previous, collection);
+            _artistIndex[collection] = _byArtist[artist].length;
             _byArtist[artist].push(collection);
             emit CollectionArtistChanged(collection, previous, artist);
         }
@@ -147,13 +154,14 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
 
     function _removeArtistCollection(address artist, address collection) private {
         address[] storage items = _byArtist[artist];
-        for (uint256 i; i < items.length; ++i) {
-            if (items[i] == collection) {
-                items[i] = items[items.length - 1];
-                items.pop();
-                return;
-            }
+        uint256 index = _artistIndex[collection];
+        uint256 last = items.length - 1;
+        if (index != last) {
+            address moved = items[last];
+            items[index] = moved;
+            _artistIndex[moved] = index;
         }
+        items.pop();
     }
 
     /// @notice Artist (live collection owner) or registry owner toggles visibility.
@@ -194,14 +202,33 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
         return _all.length;
     }
 
+    /// @dev Unbounded: prefer `collectionsByArtistPage` for artists with
+    ///      many collections so RPC responses stay bounded.
     function collectionsByArtist(address artist) external view returns (address[] memory) {
         return _byArtist[artist];
     }
 
-    /// @notice Paged read, newest first. Bounds avoid offset + limit overflow.
+    /// @notice Paginated collections for `artist` (max 100 per page).
+    function collectionsByArtistPage(address artist, uint256 offset, uint256 limit)
+        external
+        view
+        returns (address[] memory out)
+    {
+        address[] storage all = _byArtist[artist];
+        if (offset >= all.length || limit == 0) return new address[](0);
+        if (limit > 100) revert PageTooLarge();
+        uint256 remaining = all.length - offset;
+        uint256 count = limit < remaining ? limit : remaining;
+        out = new address[](count);
+        for (uint256 i; i < count; ++i) out[i] = all[offset + i];
+    }
+
+    /// @notice Paged read, newest first, max 100 per page. Bounds avoid
+    ///         offset + limit overflow.
     function page(uint256 offset, uint256 limit) external view returns (Collection[] memory out) {
         uint256 total = _all.length;
         if (offset >= total || limit == 0) return new Collection[](0);
+        if (limit > 100) revert PageTooLarge();
         uint256 remaining = total - offset;
         uint256 count = limit < remaining ? limit : remaining;
         out = new Collection[](count);
@@ -219,7 +246,10 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     }
 
     function _currentOwner(address collection) private view returns (address current) {
-        (bool ok, bytes memory result) = collection.staticcall(abi.encodeWithSelector(ICollectionOwner.owner.selector));
+        // Gas-capped view calls: a hostile collection must not burn the
+        // caller's whole transaction budget inside `owner()`/ERC-165.
+        (bool ok, bytes memory result) =
+            collection.staticcall{ gas: 250_000 }(abi.encodeWithSelector(ICollectionOwner.owner.selector));
         if (!ok || result.length != 32) revert InvalidOwnershipResponse();
         uint256 ownerWord;
         assembly {
@@ -230,7 +260,8 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     }
 
     function _requireInterface(address target, bytes4 interfaceId, bytes4 errorSelector) private view {
-        (bool ok, bytes memory result) = target.staticcall(abi.encodeWithSelector(bytes4(0x01ffc9a7), interfaceId));
+        (bool ok, bytes memory result) =
+            target.staticcall{ gas: 250_000 }(abi.encodeWithSelector(bytes4(0x01ffc9a7), interfaceId));
         if (!ok || result.length != 32) {
             assembly {
                 mstore(0, errorSelector)
