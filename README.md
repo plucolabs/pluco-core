@@ -104,11 +104,12 @@ forge test
 forge coverage --report summary
 ```
 
-Compiler: solc 0.8.26, evmVersion cancun, optimizer 200 runs. CI pins
-Foundry v1.11.0 via `foundry-rs/foundry-toolchain`
-(`.github/workflows/foundry.yml`), runs the CI profile (1,024 fuzz runs),
-`forge fmt --check`, EIP-170 size checks and the anvil deploy smoke test;
-main-branch runs are never cancelled.
+Compiler: solc 0.8.26, evmVersion cancun, optimizer 200 runs. Local
+verification uses Foundry v1.11.0, the CI profile (1,024 fuzz runs),
+`forge fmt --check`, EIP-170 size checks and the anvil deploy smoke test.
+The GitHub workflow currently runs build + test only; the hardened
+workflow (pinned toolchain, fmt/size/anvil gates, no cancel on main)
+still needs applying by a maintainer with workflow permission.
 
 ## Deploy
 

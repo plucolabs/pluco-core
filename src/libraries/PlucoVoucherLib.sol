@@ -61,7 +61,7 @@ library PlucoVoucherLib {
 
     /**
      * @notice EIP-712 domain separator for a contract.
-     * @param name EIP-712 domain name ("PlucoStorefront" for the storefront).
+     * @param name EIP-712 domain name ("PLUCOStorefront" for the storefront).
      * @param version EIP-712 domain version (DOMAIN_VERSION for the storefront).
      * @param chainId Chain the verifying contract is deployed on.
      * @param verifyingContract Address of the verifying contract.

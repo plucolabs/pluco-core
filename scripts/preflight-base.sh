@@ -29,9 +29,15 @@ is_uint() { [[ "$1" =~ ^[0-9]+$ ]]; }
 is_address() { [[ "$1" =~ ^0x[0-9a-fA-F]{40}$ ]]; }
 is_zero_address() { [[ "${1,,}" == "0x0000000000000000000000000000000000000000" ]]; }
 
-check_bps() { # check_bps <name> <value> <cap>
+check_bps() { # check_bps <name> <value> <cap> (python: no 64-bit overflow)
   is_uint "$2" || fail "$1 must be a non-negative integer, got: $2"
-  (( 10#$2 <= $3 )) || fail "$1=$2 exceeds cap $3"
+  python3 -c 'import sys; sys.exit(0 if int(sys.argv[1]) <= int(sys.argv[2]) else 1)' "$2" "$3" \
+    || fail "$1=$2 exceeds cap $3"
+}
+check_uint_range() { # check_uint_range <name> <value> <min> <max>
+  is_uint "$2" || fail "$1 must be a non-negative integer, got: $2"
+  python3 -c 'import sys; v=int(sys.argv[1]); sys.exit(0 if int(sys.argv[2]) <= v <= int(sys.argv[3]) else 1)' \
+    "$2" "$3" "$4" || fail "$1=$2 outside $3..$4"
 }
 
 # --- config validation (mirrors script/Deploy.s.sol, before any spend) ---
@@ -48,6 +54,8 @@ if [ "${DEPLOY_STOREFRONT:-false}" = "true" ]; then
   check_bps STOREFRONT_ROYALTY_BPS "${STOREFRONT_ROYALTY_BPS:-750}" 2000
   [ -n "${STOREFRONT_NAME-PLUCO Storefront}" ] || fail "STOREFRONT_NAME must not be blank"
   [ -n "${STOREFRONT_SYMBOL-PLUCO}" ] || fail "STOREFRONT_SYMBOL must not be blank"
+  check_uint_range STOREFRONT_MAX_SUPPLY "${STOREFRONT_MAX_SUPPLY:-10000}" 1 340282366920938463463374607431768211455
+  check_uint_range STOREFRONT_MAX_RANGE_SIZE "${STOREFRONT_MAX_RANGE_SIZE:-200}" 1 1000
 fi
 for name in OWNER TREASURY PAYMENT_TOKEN; do
   value="${!name:-}"
@@ -96,10 +104,7 @@ done
 [ -n "${BASE_RPC_URL:-}" ] || fail "BASE_RPC_URL is required."
 
 deployer="${DEPLOYER_ADDRESS:-}"
-if [ -z "$deployer" ] && [ -n "${PRIVATE_KEY:-}" ]; then
-  deployer="$(cast wallet address "$PRIVATE_KEY")" || fail "PRIVATE_KEY did not derive an address."
-fi
-[ -n "$deployer" ] || fail "Set DEPLOYER_ADDRESS (preferred) or PRIVATE_KEY so the balance can be checked."
+[ -n "$deployer" ] || fail "Set DEPLOYER_ADDRESS so the balance can be checked (PRIVATE_KEY is never put in argv)."
 is_address "$deployer" || fail "Deployer is not an address: $deployer"
 
 chain_id="$(cast chain-id --rpc-url "$BASE_RPC_URL")"

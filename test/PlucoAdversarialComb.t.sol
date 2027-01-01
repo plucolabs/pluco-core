@@ -470,7 +470,7 @@ contract PlucoAdversarialCombTest is Test {
             tokenId: 1,
             creator: address(creatorWallet),
             statementHash: keccak256("statement"),
-            contentHash: bytes32(0),
+            contentHash: keccak256("content"),
             evidenceURI: "ipfs://evidence",
             nonce: 0,
             deadline: uint64(block.timestamp + 1 days),

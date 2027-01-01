@@ -25,9 +25,10 @@ the app/indexer/sdk repositories, and OpenZeppelin dependencies
 `foundry.lock`).
 
 Compiler: solc 0.8.26, evmVersion cancun, optimizer 200 runs
-(`foundry.toml`). CI pins Foundry v1.11.0 and runs the CI profile
-(1,024 fuzz runs), `forge fmt --check`, EIP-170 size checks and the
-anvil deploy smoke test.
+(`foundry.toml`). Local verification uses Foundry v1.11.0, the CI
+profile (1,024 fuzz runs), `forge fmt --check`, EIP-170 size checks and
+the anvil deploy smoke test; the GitHub workflow currently runs build +
+test only until the hardened workflow is applied.
 
 ## Actors and trust
 

@@ -30,7 +30,8 @@ const envValue = (env, key) => {
 };
 
 export function buildManifest(broadcast, env = {}) {
-  const chainId = Number(broadcast?.chain ?? 8453);
+  if (broadcast?.chain === undefined) throw new Error("Broadcast has no chain field; refusing to assume 8453");
+  const chainId = Number(broadcast.chain);
   if (chainId !== 8453) {
     throw new Error(`Broadcast chain ${broadcast?.chain} is not Base mainnet (8453)`);
   }
@@ -38,7 +39,23 @@ export function buildManifest(broadcast, env = {}) {
   const creates = transactions.filter(
     (tx) => tx.transactionType === "CREATE" && tx.contractAddress,
   );
-  const byName = (name) => creates.find((tx) => tx.contractName === name);
+  const HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+  const receipts = new Map(
+    (Array.isArray(broadcast?.receipts) ? broadcast.receipts : []).map((r) => [r.transactionHash, r]),
+  );
+  const byName = (name) => {
+    const matches = creates.filter((tx) => tx.contractName === name);
+    if (matches.length > 1) throw new Error(`Multiple CREATE transactions for ${name}; ambiguous broadcast`);
+    const tx = matches[0];
+    if (!tx) return tx;
+    if (/^0x0{40}$/i.test(tx.contractAddress)) throw new Error(`Zero contract address for ${name}`);
+    if (!HASH_RE.test(tx.transactionHash ?? "")) throw new Error(`Invalid transaction hash for ${name}`);
+    const receipt = receipts.get(tx.transactionHash);
+    if (receipt && receipt.status !== undefined && Number(receipt.status) !== 1) {
+      throw new Error(`CREATE for ${name} did not succeed on-chain (receipt status ${receipt.status})`);
+    }
+    return tx;
+  };
 
   const contracts = {};
   const deploymentTransactions = {};

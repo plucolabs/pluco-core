@@ -17,7 +17,7 @@ contract PlucoCreatorAttestation is EIP712 {
     /// @notice Use this token ID to scope a claim to the collection as a whole.
     uint256 public constant COLLECTION_WIDE = type(uint256).max;
 
-    bytes32 private constant CLAIM_TYPEHASH = keccak256(
+    bytes32 public constant CLAIM_TYPEHASH = keccak256(
         "CreatorClaim(address collection,uint256 tokenId,address creator,bytes32 statementHash,bytes32 contentHash,string evidenceURI,uint256 nonce,uint64 deadline,uint64 validUntil)"
     );
 
@@ -100,7 +100,9 @@ contract PlucoCreatorAttestation is EIP712 {
         {
             revert TokenNotFound();
         }
-        if (authorization.statementHash == bytes32(0)) revert EmptyStatement();
+        if (authorization.statementHash == bytes32(0) || authorization.contentHash == bytes32(0)) {
+            revert EmptyStatement();
+        }
         if (!_validEvidenceURI(authorization.evidenceURI)) revert InvalidEvidenceURI();
         if (authorization.nonce != nonces[authorization.creator]) {
             revert InvalidNonce(nonces[authorization.creator], authorization.nonce);
@@ -184,10 +186,10 @@ contract PlucoCreatorAttestation is EIP712 {
     /// @notice Returns a unique claim ID for a specific creator nonce/version.
     function claimId(address collection, uint256 tokenId, address creator, uint256 nonce)
         public
-        pure
+        view
         returns (bytes32)
     {
-        return keccak256(abi.encode(collection, tokenId, creator, nonce));
+        return keccak256(abi.encode(block.chainid, address(this), collection, tokenId, creator, nonce));
     }
 
     /// @notice Digest helper for wallets preparing a creator authorization.

@@ -20,6 +20,7 @@ contract PlucoStorefrontTest is Test {
         uint256 indexed rangeId,
         bytes32 indexed voucherHash,
         address indexed creator,
+        address buyer,
         uint256 rangeStart,
         uint256 rangeEnd,
         uint256 price,
@@ -353,7 +354,7 @@ contract PlucoStorefrontTest is Test {
         bytes memory sig = _sign(voucher, SIGNER_PK);
         bytes32 voucherHash = storefront.hashVoucher(voucher);
         vm.expectEmit(true, true, true, true, address(storefront));
-        emit RangeReserved(1, voucherHash, creator, 1, 3, PRICE, voucher.expiresAt);
+        emit RangeReserved(1, voucherHash, creator, address(0), 1, 3, PRICE, voucher.expiresAt);
         storefront.reserve(voucher, sig);
     }
 
@@ -441,17 +442,17 @@ contract PlucoStorefrontTest is Test {
         assertTrue(storefront.invalidatedVouchers(hashes[0]));
     }
 
-    function test_RoyaltyInfoFallsBackToOwnerWithoutCreator() public view {
+    function test_RoyaltyInfoZeroForNonexistentToken() public view {
         (address receiver, uint256 royalty) = storefront.royaltyInfo(99, 1 ether);
-        assertEq(receiver, address(this));
-        assertEq(royalty, (1 ether * ROYALTY_BPS) / 10_000);
+        assertEq(receiver, address(0));
+        assertEq(royalty, 0);
     }
 
-    function test_RoyaltyInfoUsesRangeCreatorBeforeMint() public {
+    function test_RoyaltyInfoZeroBeforeMint() public {
         _reserveDefault(1);
         (address receiver, uint256 royalty) = storefront.royaltyInfo(2, 1 ether);
-        assertEq(receiver, creator);
-        assertEq(royalty, (1 ether * ROYALTY_BPS) / 10_000);
+        assertEq(receiver, address(0));
+        assertEq(royalty, 0);
     }
 
     function test_RoyaltyInfoStaysWithCreatorAfterTransfer() public {

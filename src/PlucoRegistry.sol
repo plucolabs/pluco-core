@@ -155,13 +155,12 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     }
 
     /// @notice Synchronize the recorded artist after collection ownership changes.
-    /// @dev The caller must be the collection's live owner; a previous owner cannot
-    ///      retain registry privileges because the snapshot has not been synced.
+    /// @dev Permissionless: artist is derived from live `owner()`, so anyone
+    ///      may refresh a stale snapshot (e.g. new owner is a multisig).
     function syncArtist(address collection) external returns (address artist) {
         Collection storage item = _collections[collection];
         if (item.collection == address(0)) revert NotFound(collection);
         artist = _currentOwner(collection);
-        if (artist != msg.sender) revert ArtistOnly();
         address previous = item.artist;
         if (previous != artist) {
             item.artist = artist;
@@ -196,10 +195,23 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     function setMetadataURI(address collection, string calldata metadataURI) external {
         Collection storage item = _collections[collection];
         if (item.collection == address(0)) revert NotFound(collection);
-        if (_currentOwner(collection) != msg.sender) revert ArtistOnly();
+        if (owner() != msg.sender && _currentOwner(collection) != msg.sender) revert ArtistOnly();
         if (bytes(metadataURI).length > MAX_METADATA_URI_LENGTH) revert MetadataURITooLong();
         item.metadataURI = metadataURI;
         emit CollectionMetadataUpdated(collection, metadataURI);
+    }
+
+    /// @notice Correct name/category (live artist or registry owner).
+    function setNameCategory(address collection, string calldata name, string calldata category) external {
+        Collection storage item = _collections[collection];
+        if (item.collection == address(0)) revert NotFound(collection);
+        if (owner() != msg.sender && _currentOwner(collection) != msg.sender) revert ArtistOnly();
+        if (bytes(name).length == 0) revert EmptyName();
+        if (bytes(name).length > MAX_NAME_LENGTH) revert NameTooLong();
+        if (bytes(category).length > MAX_CATEGORY_LENGTH) revert CategoryTooLong();
+        item.name = name;
+        item.category = category;
+        emit CollectionMetadataUpdated(collection, item.metadataURI);
     }
 
     function get(address collection) external view returns (Collection memory) {

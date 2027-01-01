@@ -77,6 +77,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         uint256 indexed rangeId,
         bytes32 indexed voucherHash,
         address indexed creator,
+        address buyer,
         uint256 rangeStart,
         uint256 rangeEnd,
         uint256 price,
@@ -151,7 +152,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         if (feeBps_ > 1_000) revert FeeTooHigh();
         if (royaltyBps_ > 2_000) revert RoyaltyTooHigh();
         if (maxSupply_ == 0 || maxSupply_ > type(uint128).max) revert BadSupply();
-        if (maxRangeSize_ == 0 || maxRangeSize_ > maxSupply_) revert BadRangeSize();
+        if (maxRangeSize_ == 0 || maxRangeSize_ > maxSupply_ || maxRangeSize_ > 1_000) revert BadRangeSize();
 
         voucherSigner = voucherSigner_;
         treasury = treasury_;
@@ -221,6 +222,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
             rangeId,
             voucherHash,
             voucher.creator,
+            voucher.buyer,
             voucher.rangeStart,
             voucher.rangeEnd,
             voucher.price,
@@ -353,11 +355,8 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         override(ERC2981)
         returns (address receiver, uint256 royaltyAmount)
     {
+        if (!mintedToken[tokenId]) return (address(0), 0);
         address creator = tokenCreator[tokenId];
-        if (creator == address(0)) {
-            uint256 rangeId = tokenRange[tokenId];
-            if (rangeId != 0) creator = ranges[rangeId].creator;
-        }
         if (creator == address(0)) creator = owner();
         return (creator, Math.mulDiv(salePrice, royaltyBps, 10_000));
     }

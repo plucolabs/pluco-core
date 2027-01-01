@@ -49,8 +49,9 @@ contracts moved to `legacy/` for bytecode verification only.
   simulation, fatal in CI), `scripts/preflight-base.sh` (read-only cost
   estimate), exact-fee/paused/payment-token checks in
   `verify-deployment.sh`, EIP-170 size gate, `docs/AUDIT.md` threat
-  model/invariants/residuals. CI pins Foundry v1.11.0, never cancels
-  main, checks formatting, and runs a deeper-fuzz CI profile.
+  model/invariants/residuals. Local/CI-profile checks pin Foundry v1.11.0 and run deeper fuzz;
+  the GitHub workflow file still needs the hardened version applied
+  (fmt/size/anvil gates, no cancel on main) — see docs/AUDIT.md.
 - Improvement comb (2027-01-01): guarded `buy(listingId, maxPrice,
   expectedPaymentToken)` so a front-run price/token change reverts;
   broken/malformed EIP-2981 responses degrade to royalty 0 instead of
