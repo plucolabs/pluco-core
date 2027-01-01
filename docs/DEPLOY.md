@@ -68,7 +68,8 @@ cast chain-id --rpc-url "$BASE_RPC_URL"        # must print 8453
 cast gas-price --rpc-url "$BASE_RPC_URL"       # wei per gas, right now
 cast balance "$(cast wallet address "$PRIVATE_KEY")" --rpc-url "$BASE_RPC_URL"
 forge build && forge test
-# Dry-run simulation (no broadcast, no spend):
+# Dry-run simulation (no broadcast, no spend; manifest untouched —
+# WRITE_MANIFEST defaults false and only deploy-base.sh enables it):
 forge script script/Deploy.s.sol:Deploy --rpc-url "$BASE_RPC_URL"
 ```
 

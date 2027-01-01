@@ -51,6 +51,17 @@ contracts moved to `legacy/` for bytecode verification only.
   `verify-deployment.sh`, EIP-170 size gate, `docs/AUDIT.md` threat
   model/invariants/residuals. CI pins Foundry v1.11.0, never cancels
   main, checks formatting, and runs a deeper-fuzz CI profile.
+- Improvement comb (2027-01-01): guarded `buy(listingId, maxPrice,
+  expectedPaymentToken)` so a front-run price/token change reverts;
+  broken/malformed EIP-2981 responses degrade to royalty 0 instead of
+  bricking sales, with returndata size-checked before copying;
+  `renounceOwnership` disabled on marketplace/registry/factory/
+  collection/storefront (transfer instead); relist/accept-offer emit
+  `Delisted`; `withdrawTo(self)` emits only `WithdrawnTo`; name/symbol/
+  token-URI length caps on collection + storefront; factory simple
+  launch defaults to 10 per wallet, pre-validates lengths before deploy
+  gas, and gains `collectionsPage`; storefront voucher invalidation
+  batch capped at 256. ABI changes: SDK/indexer must re-align.
 - Folded in: `packages/types` (`@plucolabs/pluco-types`), unified
   `script/Deploy.s.sol` + `docs/DEPLOY.md` runbook, manifest/verify
   scripts. Removed the broken `art/` deploy scripts and placeholder

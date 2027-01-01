@@ -31,7 +31,9 @@ import { DeployManifest } from "./DeployManifest.sol";
  *   STOREFRONT_ROYALTY_BPS default 750, cap 2000
  *   STOREFRONT_MAX_SUPPLY  default 10000
  *   STOREFRONT_MAX_RANGE_SIZE default 200
- *   WRITE_MANIFEST         default true; writes deployments/base.json
+ *   WRITE_MANIFEST         default false; set true only on a real broadcast
+ *                          (a dry run would otherwise overwrite the manifest
+ *                          with simulated addresses)
  *
  * Run: see docs/DEPLOY.md.
  */
@@ -110,9 +112,13 @@ contract Deploy is Script {
             // not revert the storefront constructor after the core system
             // has already been deployed and paid for.
             cfg.storefrontName = vm.envOr("STOREFRONT_NAME", string("PLUCO Storefront"));
-            if (bytes(cfg.storefrontName).length == 0) revert InvalidConfig("STOREFRONT_NAME");
+            if (bytes(cfg.storefrontName).length == 0 || bytes(cfg.storefrontName).length > 128) {
+                revert InvalidConfig("STOREFRONT_NAME");
+            }
             cfg.storefrontSymbol = vm.envOr("STOREFRONT_SYMBOL", string("PLUCO"));
-            if (bytes(cfg.storefrontSymbol).length == 0) revert InvalidConfig("STOREFRONT_SYMBOL");
+            if (bytes(cfg.storefrontSymbol).length == 0 || bytes(cfg.storefrontSymbol).length > 32) {
+                revert InvalidConfig("STOREFRONT_SYMBOL");
+            }
         }
     }
 
@@ -167,7 +173,7 @@ contract Deploy is Script {
         });
         DeployManifest.validate(manifest);
 
-        if (vm.envOr("WRITE_MANIFEST", true)) {
+        if (vm.envOr("WRITE_MANIFEST", false)) {
             vm.writeFile("deployments/base.json", _manifestJson(manifest, deployer));
             console.log("manifest written to deployments/base.json");
         }

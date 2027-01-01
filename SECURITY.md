@@ -47,9 +47,9 @@ reports, and never include private keys or other secrets in a report.
   fee-on-transfer tokens cannot settle short. Only owner-whitelisted
   tokens can be used for new listings/offers; whitelisting a malicious or
   rebasing token is an owner decision with real consequences.
-- EIP-2981 royalty responses are validated strictly and capped at
-  `price - fee`; a broken royalty response reverts the sale rather than
-  guessing, and an excessive one is capped instead of bricking it.
+- EIP-2981 royalties are capped at `price - fee`; a broken or malformed
+  royalty response degrades to royalty 0 instead of bricking the sale,
+  and an excessive one is capped.
   Marketplace `ownerOf`/approval reads into collections are likewise
   gas-capped (250k) and strictly decoded, so a hostile collection
   cannot burn a counterparty's budget or return-bomb a settlement;

@@ -126,6 +126,11 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     error TransferFailed();
     error EmptyName();
     error EmptySymbol();
+    error NameTooLong();
+    error SymbolTooLong();
+    error TokenURITooLong();
+    error RenounceDisabled();
+    error BatchTooLarge();
 
     constructor(
         string memory name_,
@@ -139,7 +144,9 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         uint256 maxRangeSize_
     ) ERC721(name_, symbol_) Ownable(owner_) EIP712(PlucoVoucherLib.DOMAIN_NAME, PlucoVoucherLib.DOMAIN_VERSION) {
         if (bytes(name_).length == 0) revert EmptyName();
+        if (bytes(name_).length > 128) revert NameTooLong();
         if (bytes(symbol_).length == 0) revert EmptySymbol();
+        if (bytes(symbol_).length > 32) revert SymbolTooLong();
         if (voucherSigner_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
         if (feeBps_ > 1_000) revert FeeTooHigh();
         if (royaltyBps_ > 2_000) revert RoyaltyTooHigh();
@@ -244,6 +251,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         }
         if (mintedToken[tokenId]) revert TokenAlreadyMinted();
         if (bytes(tokenURI_).length == 0) revert EmptyTokenURI();
+        if (bytes(tokenURI_).length > 512) revert TokenURITooLong();
         if (msg.value != range.price) revert WrongValue(range.price, msg.value);
 
         mintedToken[tokenId] = true;
@@ -272,6 +280,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     /// @notice Invalidate voucher hashes; blocks future reserve and further mints from reserved ranges.
     /// @param voucherHashes Voucher struct hashes to invalidate.
     function invalidateVouchers(bytes32[] calldata voucherHashes) external onlyOwner {
+        if (voucherHashes.length > 256) revert BatchTooLarge();
         for (uint256 i = 0; i < voucherHashes.length; ++i) {
             bytes32 voucherHash = voucherHashes[i];
             if (!invalidatedVouchers[voucherHash]) {
@@ -302,6 +311,11 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         credits[msg.sender] = 0;
         (bool ok,) = recipient.call{ value: amount }("");
         if (!ok) revert TransferFailed();
+    }
+
+    /// @notice Renouncing would freeze signer/treasury/fee admin.
+    function renounceOwnership() public pure override {
+        revert RenounceDisabled();
     }
 
     /// @notice Update the address allowed to sign vouchers (owner only).

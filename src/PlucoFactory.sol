@@ -28,6 +28,10 @@ contract PlucoFactory is Ownable, ReentrancyGuardTransient {
     /// @notice Mirrors PlucoCollection.MAX_FEE_BPS (the collection enforces it).
     uint96 public constant MAX_FEE_BPS = 1_000;
     uint256 public constant DEFAULT_MAX_SUPPLY = 200;
+    /// @notice Default per-wallet cap for the simple launch, so opening a
+    ///         free mint cannot be drained by one wallet. Full `create`
+    ///         params can set any limit (0 = max supply).
+    uint256 public constant DEFAULT_MAX_PER_WALLET = 10;
 
     struct CreateParams {
         string name;
@@ -58,6 +62,7 @@ contract PlucoFactory is Ownable, ReentrancyGuardTransient {
     error EmptySymbol();
     error FeeTooHigh();
     error PageTooLarge();
+    error RenounceDisabled();
 
     constructor(address owner_, address registry_, address treasury_) Ownable(owner_) {
         if (registry_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
@@ -94,6 +99,7 @@ contract PlucoFactory is Ownable, ReentrancyGuardTransient {
         params.name = name_;
         params.symbol = symbol_;
         params.maxSupply = DEFAULT_MAX_SUPPLY;
+        params.maxPerWallet = DEFAULT_MAX_PER_WALLET;
         params.royaltyBps = royaltyBps_;
         params.firstTokenURI = firstTokenURI_;
         return _create(params);
@@ -101,7 +107,12 @@ contract PlucoFactory is Ownable, ReentrancyGuardTransient {
 
     function _create(CreateParams memory params) private returns (address collection) {
         if (bytes(params.name).length == 0) revert EmptyName();
+        if (bytes(params.name).length > 128) revert PlucoCollection.NameTooLong();
         if (bytes(params.symbol).length == 0) revert EmptySymbol();
+        if (bytes(params.symbol).length > 32) revert PlucoCollection.SymbolTooLong();
+        if (bytes(params.category).length > 64) revert PlucoRegistry.CategoryTooLong();
+        if (bytes(params.metadataURI).length > 512) revert PlucoRegistry.MetadataURITooLong();
+        if (bytes(params.firstTokenURI).length > 512) revert PlucoCollection.TokenURITooLong();
         address creator = msg.sender;
         collection = _deploy(params, creator);
         registry.registerFor(collection, creator, params.name, params.category, params.metadataURI);
@@ -137,6 +148,26 @@ contract PlucoFactory is Ownable, ReentrancyGuardTransient {
         return collections.length;
     }
 
+    /// @notice Paginated global collection list (max 100 per page).
+    function collectionsPage(uint256 offset, uint256 limit) external view returns (address[] memory out) {
+        if (limit > 100) revert PageTooLarge();
+        if (offset >= collections.length || limit == 0) return new address[](0);
+        uint256 remaining = collections.length - offset;
+        uint256 count = limit < remaining ? limit : remaining;
+        out = new address[](count);
+        for (uint256 i; i < count;) {
+            out[i] = collections[offset + i];
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    /// @notice Renouncing would freeze fee/treasury for future launches.
+    function renounceOwnership() public pure override {
+        revert RenounceDisabled();
+    }
+
     /// @notice Collections created by `creator`, in creation order.
     /// @dev Unbounded: prefer `collectionsByCreatorPage` for creators with
     ///      many launches so RPC responses stay bounded.
@@ -150,9 +181,9 @@ contract PlucoFactory is Ownable, ReentrancyGuardTransient {
         view
         returns (address[] memory out)
     {
+        if (limit > 100) revert PageTooLarge();
         address[] storage all = _byCreator[creator];
         if (offset >= all.length || limit == 0) return new address[](0);
-        if (limit > 100) revert PageTooLarge();
         uint256 remaining = all.length - offset;
         uint256 count = limit < remaining ? limit : remaining;
         out = new address[](count);

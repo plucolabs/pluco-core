@@ -19,9 +19,9 @@ import { IPlucoRegistry } from "./interfaces/IPlucoRegistry.sol";
  *         - Only collections active in {PlucoRegistry} can list or receive offers;
  *           delisting a collection also disables its existing listings and offers.
  *         - Protocol fee is capped at 500 bps (5%); deployment default is 250 bps.
- *         - EIP-2981 royalties are optional and validated strictly. The royalty is
- *           capped at `price - fee`, so a greedy or broken royalty response can
- *           never make a sale revert or underflow.
+ *         - EIP-2981 royalties are optional. The royalty is capped at
+ *           `price - fee`, and a greedy, malformed or reverting royalty
+ *           response degrades to royalty = 0, never reverting a sale.
  *         - Proceeds, royalties, fees and offer refunds are pull credits:
  *           ETH in `credits`, ERC-20 in `tokenCredits` (see `creditsOf`).
  *         - ERC-20 pulls are checked by balance delta, so fee-on-transfer or
@@ -141,8 +141,6 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     error TransferFailed();
     error FeeTooHigh();
     error NothingToWithdraw();
-    error InvalidInterfaceResponse();
-    error RoyaltyQueryFailed();
     error InvalidExpiry();
     error NotBidder();
     error OfferExpiredError();
@@ -151,6 +149,9 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     error SellerCannotBuy();
     error OfferPageTooLarge();
     error InvalidCollectionResponse();
+    error PriceAboveMax(uint256 price, uint256 maxPrice);
+    error PaymentTokenMismatch(address expected, address actual);
+    error RenounceDisabled();
 
     constructor(address owner_, address registry_, address treasury_, uint96 feeBps_) Ownable(owner_) {
         if (registry_ == address(0) || treasury_ == address(0)) revert ZeroAddress();
@@ -218,7 +219,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         emit Listed(listingId, collection, tokenId, msg.sender, price, paymentToken);
     }
 
-    function updatePrice(uint256 listingId, uint256 price) external {
+    function updatePrice(uint256 listingId, uint256 price) external nonReentrant {
         Listing storage listing = _listing(listingId);
         if (listing.seller != msg.sender) revert NotSeller();
         if (price == 0) revert BadPrice();
@@ -226,16 +227,33 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         emit PriceUpdated(listingId, price, listing.paymentToken);
     }
 
-    function cancel(uint256 listingId) external {
+    function cancel(uint256 listingId) external nonReentrant {
         Listing storage listing = _listing(listingId);
         if (listing.seller != msg.sender) revert NotSeller();
         _close(listingId);
-        emit Delisted(listingId);
     }
 
     /// @notice Buy a listing. ETH listings require `msg.value == price`; ERC-20
     ///         listings require `msg.value == 0` and pull `price` from the buyer.
+    /// @dev Prefer the guarded overload: a seller `updatePrice` front-running
+    ///      this call would otherwise raise what an ERC-20 buyer pays.
     function buy(uint256 listingId) external payable nonReentrant whenNotPaused {
+        _buy(listingId, type(uint256).max, address(0), false);
+    }
+
+    /// @notice Buy with a price ceiling and expected payment token, so a
+    ///         front-run price increase or token change reverts instead of
+    ///         settling at terms the buyer never saw.
+    function buy(uint256 listingId, uint256 maxPrice, address expectedPaymentToken)
+        external
+        payable
+        nonReentrant
+        whenNotPaused
+    {
+        _buy(listingId, maxPrice, expectedPaymentToken, true);
+    }
+
+    function _buy(uint256 listingId, uint256 maxPrice, address expectedPaymentToken, bool guarded) private {
         Listing storage listing = _listing(listingId);
         address seller = listing.seller;
         address collection = listing.collection;
@@ -243,6 +261,12 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         uint256 price = listing.price;
         address paymentToken = listing.paymentToken;
 
+        if (guarded) {
+            if (price > maxPrice) revert PriceAboveMax(price, maxPrice);
+            if (paymentToken != expectedPaymentToken) {
+                revert PaymentTokenMismatch(expectedPaymentToken, paymentToken);
+            }
+        }
         if (paymentToken == address(0)) {
             if (msg.value != price) revert WrongValue(price);
         } else if (msg.value != 0) {
@@ -254,6 +278,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         if (!registry.isActive(collection)) revert NotRegistered();
         // Listings are non-custodial: the seller must still own the NFT.
         if (_ownerOf(collection, tokenId) != seller) revert NotOwnerOfToken();
+        if (!_isApproved(collection, tokenId, seller)) revert NotApproved();
 
         (uint256 fee, uint256 royalty, address royaltyReceiver, uint256 sellerProceeds) =
             _split(collection, tokenId, price);
@@ -313,7 +338,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     }
 
     /// @notice Cancel an offer; its escrow becomes a withdrawable credit.
-    function cancelOffer(uint256 offerId) external {
+    function cancelOffer(uint256 offerId) external nonReentrant {
         Offer storage offer = _activeOffer(offerId);
         if (offer.bidder != msg.sender) revert NotBidder();
         offer.active = false;
@@ -322,7 +347,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     }
 
     /// @notice Anyone may release escrow back to the bidder after an offer expires.
-    function expireOffer(uint256 offerId) external {
+    function expireOffer(uint256 offerId) external nonReentrant {
         Offer storage offer = _activeOffer(offerId);
         if (block.timestamp <= offer.expiresAt) revert OfferNotExpired();
         offer.active = false;
@@ -369,9 +394,9 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         view
         returns (uint256[] memory ids)
     {
+        if (limit > 100) revert OfferPageTooLarge();
         uint256[] storage all = _offersByToken[collection][tokenId];
         if (offset >= all.length || limit == 0) return new uint256[](0);
-        if (limit > 100) revert OfferPageTooLarge();
         uint256 remaining = all.length - offset;
         uint256 count = limit < remaining ? limit : remaining;
         ids = new uint256[](count);
@@ -410,11 +435,15 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
 
     function _withdrawTo(address paymentToken, address recipient) private {
         if (recipient == address(0)) revert ZeroAddress();
-        uint256 amount = _withdraw(paymentToken, recipient);
+        uint256 amount = _withdraw(paymentToken, recipient, false);
         emit WithdrawnTo(msg.sender, recipient, amount, paymentToken);
     }
 
-    function _withdraw(address paymentToken, address recipient) private returns (uint256 amount) {
+    function _withdraw(address paymentToken, address recipient) private returns (uint256) {
+        return _withdraw(paymentToken, recipient, true);
+    }
+
+    function _withdraw(address paymentToken, address recipient, bool emitWithdrawn) private returns (uint256 amount) {
         if (paymentToken == address(0)) {
             amount = credits[msg.sender];
             if (amount == 0) revert NothingToWithdraw();
@@ -427,10 +456,16 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
             tokenCredits[paymentToken][msg.sender] = 0;
             IERC20(paymentToken).safeTransfer(recipient, amount);
         }
-        if (recipient == msg.sender) emit Withdrawn(msg.sender, amount, paymentToken);
+        if (emitWithdrawn) emit Withdrawn(msg.sender, amount, paymentToken);
     }
 
     // -------------------------------------------------------------------- admin
+
+    /// @notice Renouncing would permanently freeze pause/admin while credits
+    ///         and escrow remain; transfer ownership instead.
+    function renounceOwnership() public pure override {
+        revert RenounceDisabled();
+    }
 
     /// @notice Emergency stop for new market activity; refunds/withdrawals stay open.
     function pause() external onlyOwner {
@@ -507,40 +542,49 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
         if (received != amount) revert InsufficientReceived(amount, received);
     }
 
-    /// @dev Strict optional EIP-2981 read: no interface means no royalty; a malformed
-    ///      interface or royalty response reverts instead of guessing.
+    /// @dev Optional EIP-2981 read that can never brick a sale: no interface,
+    ///      a malformed response, or a reverting royalty query all mean
+    ///      royalty = 0 (royalties are creator-set on their own collection;
+    ///      a broken answer must not trap buyers/sellers). Returndata is
+    ///      size-checked in assembly before any copy, so a hostile
+    ///      collection cannot return-bomb the caller.
     function _royaltyInfo(address collection, uint256 tokenId, uint256 salePrice)
         private
         view
         returns (address receiver, uint256 royalty)
     {
-        // Gas-capped: a hostile collection must not burn the buyer's whole
-        // transaction budget inside a view call. Legitimate EIP-165/EIP-2981
-        // answers cost a few thousand gas; 250k is generous headroom.
-        (bool supportsCall, bytes memory supportsData) = collection.staticcall{ gas: 250_000 }(
-            abi.encodeWithSignature("supportsInterface(bytes4)", bytes4(0x2a55205a))
-        );
-        if (!supportsCall || supportsData.length != 32) revert InvalidInterfaceResponse();
-
-        uint256 supportedWord;
-        assembly {
-            supportedWord := mload(add(supportsData, 32))
-        }
-        if (supportedWord > 1) revert InvalidInterfaceResponse();
+        (bool ok, uint256 supportedWord) =
+            _staticWord(collection, abi.encodeWithSignature("supportsInterface(bytes4)", bytes4(0x2a55205a)));
+        if (!ok || supportedWord > 1) return (address(0), 0);
         if (supportedWord == 0) return (address(0), 0);
 
-        (bool royaltyCall, bytes memory royaltyData) = collection.staticcall{ gas: 250_000 }(
-            abi.encodeWithSignature("royaltyInfo(uint256,uint256)", tokenId, salePrice)
-        );
-        if (!royaltyCall || royaltyData.length != 64) revert RoyaltyQueryFailed();
-
+        bytes memory callData = abi.encodeWithSignature("royaltyInfo(uint256,uint256)", tokenId, salePrice);
         uint256 receiverWord;
         assembly {
-            receiverWord := mload(add(royaltyData, 32))
-            royalty := mload(add(royaltyData, 64))
+            let success := staticcall(250000, collection, add(callData, 32), mload(callData), 0, 0)
+            if and(success, eq(returndatasize(), 64)) {
+                returndatacopy(0, 0, 64)
+                receiverWord := mload(0)
+                royalty := mload(32)
+                ok := 1
+            }
+            if iszero(and(success, eq(returndatasize(), 64))) { ok := 0 }
         }
-        if (receiverWord >> 160 != 0) revert RoyaltyQueryFailed();
+        if (!ok || receiverWord >> 160 != 0) return (address(0), 0);
         receiver = address(uint160(receiverWord));
+    }
+
+    /// @dev Gas-capped staticcall returning exactly one word, copying
+    ///      returndata only after its size is proven to be 32 bytes.
+    function _staticWord(address target, bytes memory callData) private view returns (bool ok, uint256 word) {
+        assembly {
+            let success := staticcall(250000, target, add(callData, 32), mload(callData), 0, 0)
+            if and(success, eq(returndatasize(), 32)) {
+                returndatacopy(0, 0, 32)
+                word := mload(0)
+                ok := 1
+            }
+        }
     }
 
     /// @dev Gas-capped, strictly decoded collection reads, matching the
@@ -564,11 +608,9 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     }
 
     function _collectionWord(address collection, bytes memory callData) private view returns (uint256 word) {
-        (bool ok, bytes memory result) = collection.staticcall{ gas: 250_000 }(callData);
-        if (!ok || result.length != 32) revert InvalidCollectionResponse();
-        assembly {
-            word := mload(add(result, 32))
-        }
+        bool ok;
+        (ok, word) = _staticWord(collection, callData);
+        if (!ok) revert InvalidCollectionResponse();
         if (word >> 160 != 0) revert InvalidCollectionResponse();
     }
 
@@ -585,6 +627,7 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     function _close(uint256 listingId) private {
         Listing storage listing = listings[listingId];
         listing.active = false;
+        emit Delisted(listingId);
         if (activeListing[listing.collection][listing.tokenId] == listingId + 1) {
             delete activeListing[listing.collection][listing.tokenId];
         }

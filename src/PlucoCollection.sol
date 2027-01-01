@@ -36,6 +36,9 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     /// @notice Caps for owner-set display strings (see PlucoRegistry caps).
     uint256 public constant MAX_CONTRACT_URI_LENGTH = 512;
     uint256 public constant MAX_PROVENANCE_LENGTH = 512;
+    uint256 public constant MAX_NAME_LENGTH = 128;
+    uint256 public constant MAX_SYMBOL_LENGTH = 32;
+    uint256 public constant MAX_TOKEN_URI_LENGTH = 512;
 
     uint256 public immutable maxSupply;
     uint256 public immutable mintPrice;
@@ -87,6 +90,10 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     error TransferFailed();
     error ContractURITooLong();
     error ProvenanceTooLong();
+    error NameTooLong();
+    error SymbolTooLong();
+    error TokenURITooLong();
+    error RenounceDisabled();
 
     constructor(
         string memory name_,
@@ -101,7 +108,9 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         uint96 feeBps_
     ) ERC721(name_, symbol_) Ownable(owner_) {
         if (bytes(name_).length == 0) revert EmptyName();
+        if (bytes(name_).length > MAX_NAME_LENGTH) revert NameTooLong();
         if (bytes(symbol_).length == 0) revert EmptySymbol();
+        if (bytes(symbol_).length > MAX_SYMBOL_LENGTH) revert SymbolTooLong();
         if (maxSupply_ == 0) revert BadSupply();
         if (treasury_ == address(0)) revert ZeroAddress();
         if (feeBps_ > MAX_FEE_BPS) revert FeeTooHigh();
@@ -128,6 +137,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         if (msg.value != mintPrice) revert WrongPrice(mintPrice, msg.value);
         if (mintedBy[msg.sender] >= maxPerWallet) revert WalletLimit(maxPerWallet);
         if (bytes(uri).length == 0) revert EmptyTokenURI();
+        if (bytes(uri).length > MAX_TOKEN_URI_LENGTH) revert TokenURITooLong();
 
         // Accounting before the safe-mint callback.
         uint256 fee = (mintPrice == 0 || feeBps == 0) ? 0 : Math.mulDiv(mintPrice, feeBps, 10_000);
@@ -145,6 +155,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     function ownerMint(address to, string calldata uri) external onlyOwner nonReentrant returns (uint256 tokenId) {
         if (to == address(0)) revert ZeroAddress();
         if (bytes(uri).length == 0) revert EmptyTokenURI();
+        if (bytes(uri).length > MAX_TOKEN_URI_LENGTH) revert TokenURITooLong();
         if (totalMinted >= maxSupply) revert SoldOut();
         tokenId = _mintTo(to, uri);
     }
@@ -163,6 +174,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         firstTokenId = totalMinted + 1;
         for (uint256 i; i < uris.length; ++i) {
             if (bytes(uris[i]).length == 0) revert EmptyTokenURI();
+            if (bytes(uris[i]).length > MAX_TOKEN_URI_LENGTH) revert TokenURITooLong();
             _mintTo(to, uris[i]);
         }
     }
@@ -177,6 +189,11 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         _setTokenURI(tokenId, uri);
         emit ArtMinted(to, tokenId, uri);
         ERC721Utils.checkOnERC721Received(msg.sender, address(0), to, tokenId, "");
+    }
+
+    /// @notice Renouncing would lock proceeds and freeze the sale; transfer instead.
+    function renounceOwnership() public pure override {
+        revert RenounceDisabled();
     }
 
     /// @notice Open or close the public mint (owner only).

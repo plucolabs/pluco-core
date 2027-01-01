@@ -259,25 +259,26 @@ contract PlucoCreatorAttestation is EIP712 {
     }
 
     function _supportsERC721(address collection) private view returns (bool) {
-        (bool ok, bytes memory result) = collection.staticcall{ gas: 250_000 }(
-            abi.encodeWithSelector(IERC165.supportsInterface.selector, ERC721_INTERFACE_ID)
-        );
-        if (!ok || result.length != 32) return false;
-        uint256 supported;
-        assembly {
-            supported := mload(add(result, 32))
-        }
-        return supported == 1;
+        (bool ok, uint256 supported) =
+            _staticWord(collection, abi.encodeWithSelector(IERC165.supportsInterface.selector, ERC721_INTERFACE_ID));
+        return ok && supported == 1;
     }
 
     function _tokenExists(address collection, uint256 tokenId) private view returns (bool) {
-        (bool ok, bytes memory result) =
-            collection.staticcall{ gas: 250_000 }(abi.encodeWithSignature("ownerOf(uint256)", tokenId));
-        if (!ok || result.length != 32) return false;
-        uint256 ownerWord;
+        (bool ok, uint256 ownerWord) = _staticWord(collection, abi.encodeWithSignature("ownerOf(uint256)", tokenId));
+        return ok && ownerWord != 0 && ownerWord >> 160 == 0;
+    }
+
+    /// @dev Gas-capped staticcall copying returndata only after its size is
+    ///      proven to be exactly one word (no return-bomb copying).
+    function _staticWord(address target, bytes memory callData) private view returns (bool ok, uint256 word) {
         assembly {
-            ownerWord := mload(add(result, 32))
+            let success := staticcall(250000, target, add(callData, 32), mload(callData), 0, 0)
+            if and(success, eq(returndatasize(), 32)) {
+                returndatacopy(0, 0, 32)
+                word := mload(0)
+                ok := 1
+            }
         }
-        return ownerWord != 0 && ownerWord >> 160 == 0;
     }
 }

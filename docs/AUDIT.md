@@ -120,10 +120,9 @@ an operational decision for the operator, not enforced by the contracts.
   revert by balance-delta check, but whitelisting a malicious or
   rebasing token has real consequences. Disabling a token never traps
   existing escrow/credits; pause halts settlement.
-- **Royalty strictness.** A malformed EIP-2981 response reverts the
-  sale rather than guessing; an excessive royalty is capped, not
-  honoured. Collections that break royaltyInfo after listing cannot
-  sell until fixed or delisted.
+- **Royalty degradation.** A malformed or reverting EIP-2981 response
+  degrades to royalty 0; an excessive royalty is capped, not honoured.
+  A broken royalty answer can never brick a sale.
 - **Attestation is not truth.** A creator claim proves control of a
   signing key over a statement, not legal identity or copyright.
   Reports are allegations and never change claim activity.

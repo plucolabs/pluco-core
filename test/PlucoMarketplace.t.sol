@@ -31,7 +31,7 @@ contract ReentrantMarketplaceBuyer is IERC721Receiver {
 
     function onERC721Received(address, address, uint256, bytes calldata) external returns (bytes4) {
         attempted = true;
-        (reentrySucceeded,) = address(market).call(abi.encodeWithSelector(market.buy.selector, listingId));
+        (reentrySucceeded,) = address(market).call(abi.encodeWithSelector(bytes4(keccak256("buy(uint256)")), listingId));
         return IERC721Receiver.onERC721Received.selector;
     }
 }
@@ -132,25 +132,29 @@ contract PlucoMarketplaceTest is Test {
         assertEq(market.credits(seller), LIST_PRICE - fee);
     }
 
-    function test_RevertWhen_SupportsInterfaceReturnsMalformedBoolean() public {
+    function test_MalformedSupportsInterfaceDegradesRoyaltyToZero() public {
         uint256 listingId = _list();
         vm.mockCall(address(art), abi.encodeWithSignature("supportsInterface(bytes4)", bytes4(0x2a55205a)), hex"02");
 
         vm.prank(buyer);
-        vm.expectRevert(PlucoMarketplace.InvalidInterfaceResponse.selector);
         market.buy{ value: LIST_PRICE }(listingId);
+        uint256 fee = (LIST_PRICE * MARKET_FEE_BPS) / 10_000;
+        assertEq(market.credits(artist), 0);
+        assertEq(market.credits(seller), LIST_PRICE - fee);
     }
 
-    function test_RevertWhen_RoyaltyInfoReturnsMalformedData() public {
+    function test_MalformedRoyaltyInfoDegradesRoyaltyToZero() public {
         uint256 listingId = _list();
         vm.mockCall(address(art), abi.encodeWithSelector(IERC2981.royaltyInfo.selector, 1, LIST_PRICE), hex"01");
 
         vm.prank(buyer);
-        vm.expectRevert(PlucoMarketplace.RoyaltyQueryFailed.selector);
         market.buy{ value: LIST_PRICE }(listingId);
+        uint256 fee = (LIST_PRICE * MARKET_FEE_BPS) / 10_000;
+        assertEq(market.credits(artist), 0);
+        assertEq(market.credits(seller), LIST_PRICE - fee);
     }
 
-    function test_RevertWhen_RoyaltyInfoReverts() public {
+    function test_RevertingRoyaltyInfoDegradesRoyaltyToZero() public {
         uint256 listingId = _list();
         vm.mockCallRevert(
             address(art),
@@ -159,8 +163,10 @@ contract PlucoMarketplaceTest is Test {
         );
 
         vm.prank(buyer);
-        vm.expectRevert(PlucoMarketplace.RoyaltyQueryFailed.selector);
         market.buy{ value: LIST_PRICE }(listingId);
+        uint256 fee = (LIST_PRICE * MARKET_FEE_BPS) / 10_000;
+        assertEq(market.credits(artist), 0);
+        assertEq(market.credits(seller), LIST_PRICE - fee);
     }
 
     function test_RevertWhen_RegistrySetterUsesZeroAddress() public {

@@ -80,8 +80,14 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     error NameTooLong();
     error CategoryTooLong();
     error MetadataURITooLong();
+    error RenounceDisabled();
 
     constructor(address owner_) Ownable(owner_) { }
+
+    /// @notice Renouncing would freeze registrar/admin forever.
+    function renounceOwnership() public pure override {
+        revert RenounceDisabled();
+    }
 
     /// @notice Authorize or revoke a registrar contract (registry owner only).
     function setRegistrar(address registrar, bool authorized) external onlyOwner {
@@ -233,9 +239,9 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
         view
         returns (address[] memory out)
     {
+        if (limit > 100) revert PageTooLarge();
         address[] storage all = _byArtist[artist];
         if (offset >= all.length || limit == 0) return new address[](0);
-        if (limit > 100) revert PageTooLarge();
         uint256 remaining = all.length - offset;
         uint256 count = limit < remaining ? limit : remaining;
         out = new address[](count);
@@ -250,9 +256,9 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     /// @notice Paged read, newest first, max 100 per page. Bounds avoid
     ///         offset + limit overflow.
     function page(uint256 offset, uint256 limit) external view returns (Collection[] memory out) {
+        if (limit > 100) revert PageTooLarge();
         uint256 total = _all.length;
         if (offset >= total || limit == 0) return new Collection[](0);
-        if (limit > 100) revert PageTooLarge();
         uint256 remaining = total - offset;
         uint256 count = limit < remaining ? limit : remaining;
         out = new Collection[](count);
@@ -275,34 +281,37 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     function _currentOwner(address collection) private view returns (address current) {
         // Gas-capped view calls: a hostile collection must not burn the
         // caller's whole transaction budget inside `owner()`/ERC-165.
-        (bool ok, bytes memory result) =
-            collection.staticcall{ gas: 250_000 }(abi.encodeWithSelector(ICollectionOwner.owner.selector));
-        if (!ok || result.length != 32) revert InvalidOwnershipResponse();
-        uint256 ownerWord;
-        assembly {
-            ownerWord := mload(add(result, 32))
-        }
+        (bool ok, uint256 ownerWord) = _staticWord(collection, abi.encodeWithSelector(ICollectionOwner.owner.selector));
+        if (!ok) revert InvalidOwnershipResponse();
         if (ownerWord == 0 || ownerWord >> 160 != 0) revert InvalidOwnershipResponse();
         current = address(uint160(ownerWord));
     }
 
     function _requireInterface(address target, bytes4 interfaceId, bytes4 errorSelector) private view {
-        (bool ok, bytes memory result) =
-            target.staticcall{ gas: 250_000 }(abi.encodeWithSelector(bytes4(0x01ffc9a7), interfaceId));
-        if (!ok || result.length != 32) {
+        (bool ok, uint256 supported) = _staticWord(target, abi.encodeWithSelector(bytes4(0x01ffc9a7), interfaceId));
+        if (!ok) {
             assembly {
                 mstore(0, errorSelector)
                 revert(0, 4)
             }
         }
-        uint256 supported;
-        assembly {
-            supported := mload(add(result, 32))
-        }
         if (supported != 1) {
             assembly {
                 mstore(0, errorSelector)
                 revert(0, 4)
+            }
+        }
+    }
+
+    /// @dev Gas-capped staticcall copying returndata only after its size is
+    ///      proven to be exactly one word (no return-bomb copying).
+    function _staticWord(address target, bytes memory callData) private view returns (bool ok, uint256 word) {
+        assembly {
+            let success := staticcall(250000, target, add(callData, 32), mload(callData), 0, 0)
+            if and(success, eq(returndatasize(), 32)) {
+                returndatacopy(0, 0, 32)
+                word := mload(0)
+                ok := 1
             }
         }
     }

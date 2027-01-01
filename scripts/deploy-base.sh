@@ -36,7 +36,7 @@ if [ "$chain_id" != "8453" ]; then
 fi
 
 forge build
-forge script script/Deploy.s.sol:Deploy \
+WRITE_MANIFEST="${WRITE_MANIFEST:-true}" forge script script/Deploy.s.sol:Deploy \
   --rpc-url "$BASE_RPC_URL" \
   --broadcast
 

@@ -338,7 +338,7 @@ contract PlucoAdversarialCombTest is Test {
         uint256 gasBefore = gasleft();
         vm.prank(buyer);
         (bool ok,) = address(market).call{ value: PRICE, gas: 3_000_000 }(
-            abi.encodeWithSelector(market.buy.selector, listingId)
+            abi.encodeWithSelector(bytes4(keccak256("buy(uint256)")), listingId)
         );
         uint256 gasUsed = gasBefore - gasleft();
         assertFalse(ok);
