@@ -33,7 +33,7 @@ bytecode verification only.
 | `src/PlucoMarketplace.sol` | The one secondary market: non-custodial listings + fully escrowed offers, settled in ETH (`paymentToken == address(0)`) or an owner-whitelisted ERC-20 in the same contract. Protocol fee cap 500 bps (default 250), EIP-2981 royalties capped at `price - fee` so they can never brick a sale, pull credits (`credits` for ETH, `tokenCredits`/`creditsOf` for ERC-20, `withdrawTo` rescue for holders that cannot receive), fee-on-transfer guard by balance delta, seller self-buy banned, pausable. |
 | `src/PlucoCollection.sol` | One creator's ERC-721: per-token URIs, `contractURI`, EIP-2981 (cap 2,000 bps, changes emit `DefaultRoyaltyUpdated`), optional paid public mint (exact price, per-wallet cap), `ownerMint`/`ownerMintBatch`, primary-mint protocol fee (cap 1,000 bps, default 250) as pull credits, one-time provenance. Fee and treasury are immutable at deploy — the owner is the creator, so a mutable fee would let creators zero or redirect the protocol fee. |
 | `src/PlucoFactory.sol` | Deploys a `PlucoCollection` for a creator and registers it in the same transaction (full deploy, not clones — see below). Per-creator index. |
-| `src/PlucoStorefront.sol` | Primary sales: EIP-712 vouchers (domain `PLUCOStorefront`, version `1`, signer may be an ERC-1271 wallet) reserve token ranges; buyers mint on purchase (empty token URI reverts); fee split as pull credits; voucher invalidation. |
+| `src/PlucoStorefront.sol` | Primary sales: EIP-712 vouchers (domain `PLUCOStorefront`, version `1`, signer may be an ERC-1271 wallet) reserve token ranges; buyers mint on purchase (empty token URI reverts); fee split as pull credits; voucher invalidation; `contractURI` for collection metadata. |
 | `src/PlucoCreatorAttestation.sol` | Opt-in creator-signed authorship claims (EIP-712, ERC-1271 aware), revocable only by the creator. |
 | `src/libraries/PlucoVoucherLib.sol` | Single definition of the storefront voucher typehash, struct hash and domain. |
 | `src/libraries/PlucoRangeLib.sol` | Packed token-range encode/decode/length/containment/overlap helpers, used by the storefront. |
@@ -56,7 +56,7 @@ bytecode verification only.
   delegate to one implementation contract — a single point of failure and a
   verification story ("the code at your collection address is a proxy")
   that is worse for creators. Measured: a factory launch (deploy + register
-  + first mint) is ~2.68M gas; see [`docs/GAS.md`](docs/GAS.md).
+  + first mint) is ~2.82M gas; see [`docs/GAS.md`](docs/GAS.md).
 - **One marketplace for ETH and ERC-20.** Payment token is per listing/offer;
   the owner whitelists tokens for new listings/offers. Disabling a token
   never traps existing escrow or credits — pause the market to halt

@@ -9,18 +9,18 @@ set -euo pipefail
 # Usage:
 #   set -a && . ./.env && set +a
 #   bash scripts/preflight-base.sh
-# Env: BASE_RPC_URL, and DEPLOYER_ADDRESS (preferred) or PRIVATE_KEY
-#      (only the derived address is printed, never the key), plus the
-#      same optional config as scripts/deploy-base.sh.
+# Env: BASE_RPC_URL and DEPLOYER_ADDRESS (the key itself is never read
+#      or put in argv), plus the same optional config as
+#      scripts/deploy-base.sh.
 #
 # Offline estimate check (no RPC, used by CI):
 #   GAS_PRICE_WEI=1000000000 DEPLOYER_BALANCE_WEI=20000000000000000 \
 #     bash scripts/preflight-base.sh --estimate-only
 
-# Deployment gas from docs/GAS.md: ~10.16M core creation + wiring buffer;
-# storefront adds ~3.11M + buffer. Re-measure after contract changes.
-CORE_DEPLOY_GAS=10600000
-STOREFRONT_DEPLOY_GAS=3300000
+# Deployment gas from docs/GAS.md: ~10.52M core creation + wiring buffer;
+# storefront adds ~3.24M + buffer. Re-measure after contract changes.
+CORE_DEPLOY_GAS=11000000
+STOREFRONT_DEPLOY_GAS=3400000
 HEADROOM_PERCENT=125
 
 fail() { echo "PREFLIGHT FAIL: $1" >&2; exit 1; }
@@ -54,8 +54,16 @@ if [ "${DEPLOY_STOREFRONT:-false}" = "true" ]; then
   check_bps STOREFRONT_ROYALTY_BPS "${STOREFRONT_ROYALTY_BPS:-750}" 2000
   [ -n "${STOREFRONT_NAME-PLUCO Storefront}" ] || fail "STOREFRONT_NAME must not be blank"
   [ -n "${STOREFRONT_SYMBOL-PLUCO}" ] || fail "STOREFRONT_SYMBOL must not be blank"
+  # Byte-length caps mirror the storefront constructor (128 / 32 bytes).
+  name_bytes=$(printf %s "${STOREFRONT_NAME-PLUCO Storefront}" | wc -c)
+  [ "$name_bytes" -le 128 ] || fail "STOREFRONT_NAME is $name_bytes bytes, cap is 128"
+  symbol_bytes=$(printf %s "${STOREFRONT_SYMBOL-PLUCO}" | wc -c)
+  [ "$symbol_bytes" -le 32 ] || fail "STOREFRONT_SYMBOL is $symbol_bytes bytes, cap is 32"
   check_uint_range STOREFRONT_MAX_SUPPLY "${STOREFRONT_MAX_SUPPLY:-10000}" 1 340282366920938463463374607431768211455
   check_uint_range STOREFRONT_MAX_RANGE_SIZE "${STOREFRONT_MAX_RANGE_SIZE:-200}" 1 1000
+  python3 -c 'import sys; sys.exit(0 if int(sys.argv[1]) <= int(sys.argv[2]) else 1)' \
+    "${STOREFRONT_MAX_RANGE_SIZE:-200}" "${STOREFRONT_MAX_SUPPLY:-10000}" \
+    || fail "STOREFRONT_MAX_RANGE_SIZE exceeds STOREFRONT_MAX_SUPPLY"
 fi
 for name in OWNER TREASURY PAYMENT_TOKEN; do
   value="${!name:-}"

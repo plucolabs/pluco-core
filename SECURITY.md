@@ -35,9 +35,10 @@ reports, and never include private keys or other secrets in a report.
   mean. Expired/invalidated storefront ranges permanently consume their
   unminted token ids.
 - Ownership is single-step (`Ownable`): transferring any platform contract
-  to a wrong address, or renouncing ownership, permanently bricks its
-  admin functions (and, for a collection, proceeds withdrawal). Verify
-  `OWNER` before deploying; there is no recovery path.
+  to a wrong address permanently bricks its admin functions (and, for a
+  collection, proceeds withdrawal). Renouncing is disabled on every
+  contract (`renounceOwnership` reverts). Verify `OWNER` before
+  deploying; there is no recovery path for a wrong-address transfer.
 - Proceeds, royalties, fees and refunds are pull credits; sales use
   checks-effects-interactions and transient-storage reentrancy guards
   (EIP-1153, available on Base); NFT delivery is `safeTransferFrom`, with

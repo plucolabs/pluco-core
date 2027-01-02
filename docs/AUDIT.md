@@ -43,7 +43,7 @@ test only until the hardened workflow is applied.
 
 The single owner key is the largest trust assumption. Ownership is
 single-step `Ownable` (see residuals): transferring to a wrong address
-or renouncing permanently bricks admin functions. A multisig owner is
+permanently bricks admin functions; renouncing is disabled everywhere. A multisig owner is
 an operational decision for the operator, not enforced by the contracts.
 
 ## Invariants the tests assert
@@ -88,7 +88,7 @@ an operational decision for the operator, not enforced by the contracts.
 
 ## Known residuals (accepted, documented, not hidden)
 
-- **No independent audit yet.** Test suite only (261 tests: unit, fuzz,
+- **No independent audit yet.** Test suite only (276 tests: unit, fuzz,
   callback/reentrancy probes, hostile-collection probes) plus the anvil
   deploy smoke. Commission a review before holding significant value.
 - **Single-step ownership.** See above. `Ownable2Step` was not adopted

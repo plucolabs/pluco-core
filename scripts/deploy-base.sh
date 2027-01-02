@@ -17,6 +17,10 @@ case "${DEPLOY_STOREFRONT:-false}" in
   true|false) ;;
   *) echo "DEPLOY_STOREFRONT must be true or false, got: ${DEPLOY_STOREFRONT}" >&2; exit 1 ;;
 esac
+case "${WRITE_MANIFEST:-true}" in
+  true|false) ;;
+  *) echo "WRITE_MANIFEST must be true or false, got: ${WRITE_MANIFEST}" >&2; exit 1 ;;
+esac
 
 for key in BASE_RPC_URL PRIVATE_KEY; do
   if [ -z "${!key:-}" ]; then

@@ -154,7 +154,8 @@ contract PlucoCollectionTest is Test {
         assertEq(collection.proceedsBalance(), 0.975 ether);
     }
 
-    function test_RoyaltyAndInterfaceRemainEip2981Compatible() public view {
+    function test_RoyaltyAndInterfaceRemainEip2981Compatible() public {
+        collection.ownerMint(buyer, "ipfs://piece-1");
         (address receiver, uint256 royalty) = IERC2981(address(collection)).royaltyInfo(1, PRICE);
         assertEq(receiver, artist);
         assertEq(royalty, 0.075 ether);
@@ -272,6 +273,7 @@ contract PlucoCollectionTest is Test {
 
     function test_SetDefaultRoyaltyUpdatesReceiverAndAmount() public {
         address newReceiver = makeAddr("newReceiver");
+        collection.ownerMint(buyer, "ipfs://piece-1");
         collection.setDefaultRoyalty(newReceiver, 1_000);
         (address receiver, uint256 royalty) = IERC2981(address(collection)).royaltyInfo(1, PRICE);
         assertEq(receiver, newReceiver);

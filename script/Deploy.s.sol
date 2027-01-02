@@ -55,6 +55,7 @@ contract Deploy is Script {
         uint256 storefrontMaxRangeSize;
         string storefrontName;
         string storefrontSymbol;
+        bool writeManifest;
     }
 
     struct Deployed {
@@ -83,6 +84,9 @@ contract Deploy is Script {
         cfg.treasury = vm.envOr("TREASURY", cfg.owner);
         cfg.paymentToken = vm.envOr("PAYMENT_TOKEN", address(0));
         cfg.deployStorefront = vm.envOr("DEPLOY_STOREFRONT", false);
+        // Read now, not after broadcast: a malformed WRITE_MANIFEST value
+        // must fail before anything is deployed and paid for.
+        cfg.writeManifest = vm.envOr("WRITE_MANIFEST", false);
         if (cfg.owner == address(0)) revert InvalidConfig("OWNER");
         if (cfg.treasury == address(0)) revert InvalidConfig("TREASURY");
         uint256 marketplaceFeeRaw = vm.envOr("MARKETPLACE_FEE_BPS", uint256(250));
@@ -105,7 +109,13 @@ contract Deploy is Script {
                 revert InvalidConfig("STOREFRONT_MAX_SUPPLY");
             }
             cfg.storefrontMaxRangeSize = vm.envOr("STOREFRONT_MAX_RANGE_SIZE", uint256(200));
-            if (cfg.storefrontMaxRangeSize == 0 || cfg.storefrontMaxRangeSize > cfg.storefrontMaxSupply) {
+            // The storefront constructor also caps range size at 1_000;
+            // check it here so that revert cannot land after the core
+            // system has already been deployed and paid for.
+            if (
+                cfg.storefrontMaxRangeSize == 0 || cfg.storefrontMaxRangeSize > cfg.storefrontMaxSupply
+                    || cfg.storefrontMaxRangeSize > 1_000
+            ) {
                 revert InvalidConfig("STOREFRONT_MAX_RANGE_SIZE");
             }
             // Validate before broadcast: a blank name/symbol env value must
@@ -173,7 +183,7 @@ contract Deploy is Script {
         });
         DeployManifest.validate(manifest);
 
-        if (vm.envOr("WRITE_MANIFEST", false)) {
+        if (cfg.writeManifest) {
             vm.writeFile("deployments/base.json", _manifestJson(manifest, deployer));
             console.log("manifest written to deployments/base.json");
         }

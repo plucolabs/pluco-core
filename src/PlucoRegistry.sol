@@ -61,6 +61,7 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
     event CollectionRegistered(address indexed collection, address indexed artist, string name, string category);
     event CollectionStatusChanged(address indexed collection, bool active);
     event CollectionMetadataUpdated(address indexed collection, string metadataURI);
+    event CollectionNameCategoryUpdated(address indexed collection, string name, string category);
     event CollectionArtistChanged(
         address indexed collection, address indexed previousArtist, address indexed newArtist
     );
@@ -211,6 +212,9 @@ contract PlucoRegistry is Ownable, IPlucoRegistry {
         if (bytes(category).length > MAX_CATEGORY_LENGTH) revert CategoryTooLong();
         item.name = name;
         item.category = category;
+        emit CollectionNameCategoryUpdated(collection, name, category);
+        // Also emit the metadata event existing indexers already watch as
+        // a "record changed, re-read it" signal.
         emit CollectionMetadataUpdated(collection, item.metadataURI);
     }
 

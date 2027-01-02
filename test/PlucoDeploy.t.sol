@@ -163,6 +163,12 @@ contract PlucoDeployTest is Test {
         vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "STOREFRONT_SYMBOL"));
         deploy.run();
         vm.setEnv("STOREFRONT_SYMBOL", "PLUCO");
+        // Range size above the storefront constructor's 1_000 cap is
+        // rejected up front, not after the core system is deployed.
+        vm.setEnv("STOREFRONT_MAX_RANGE_SIZE", "1001");
+        vm.expectRevert(abi.encodeWithSelector(Deploy.InvalidConfig.selector, "STOREFRONT_MAX_RANGE_SIZE"));
+        deploy.run();
+        vm.setEnv("STOREFRONT_MAX_RANGE_SIZE", "200");
         vm.setEnv("DEPLOY_STOREFRONT", "false");
         vm.setEnv(
             "PRIVATE_KEY", vm.toString(uint256(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141))
@@ -212,5 +218,15 @@ contract PlucoDeployTest is Test {
         vm.expectRevert(abi.encodeWithSelector(EncodeVoucher.EnvOutOfRange.selector, "VOUCHER_RANGE_END"));
         encoder.run();
         vm.setEnv("VOUCHER_RANGE_END", "3");
+
+        // A zero price or zero storefront can never reserve; reject both.
+        vm.setEnv("VOUCHER_PRICE_WEI", "0");
+        vm.expectRevert(abi.encodeWithSelector(EncodeVoucher.EnvOutOfRange.selector, "VOUCHER_PRICE_WEI"));
+        encoder.run();
+        vm.setEnv("VOUCHER_PRICE_WEI", "100000000000000000");
+        vm.setEnv("STOREFRONT_ADDRESS", vm.toString(address(0)));
+        vm.expectRevert(abi.encodeWithSelector(EncodeVoucher.EnvOutOfRange.selector, "STOREFRONT_ADDRESS"));
+        encoder.run();
+        vm.setEnv("STOREFRONT_ADDRESS", vm.toString(makeAddr("storefront")));
     }
 }

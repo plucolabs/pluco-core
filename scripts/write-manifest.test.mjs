@@ -96,3 +96,28 @@ test("rejects malformed owner and contract addresses", () => {
   };
   assert.throws(() => buildManifest(bad), /Invalid contract address for PlucoFactory/);
 });
+
+test("rejects zero owner/treasury, duplicate contract addresses, bad deployer", () => {
+  assert.throws(
+    () => buildManifest(fullBroadcast, { OWNER: addr(0) }),
+    /Invalid owner address: zero address/,
+  );
+  assert.throws(
+    () => buildManifest(fullBroadcast, { TREASURY: addr(0) }),
+    /Invalid treasury address: zero address/,
+  );
+  const duplicate = {
+    chain: 8453,
+    transactions: fullBroadcast.transactions.map((tx) =>
+      tx.contractName === "PlucoFactory" ? { ...tx, contractAddress: addr(1) } : tx,
+    ),
+  };
+  assert.throws(() => buildManifest(duplicate), /Duplicate contract address/);
+  const badDeployer = {
+    chain: 8453,
+    transactions: fullBroadcast.transactions.map((tx, i) =>
+      i === 0 ? { ...tx, transaction: { from: "0x123" } } : tx,
+    ),
+  };
+  assert.throws(() => buildManifest(badDeployer), /Invalid deployer address/);
+});

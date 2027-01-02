@@ -71,12 +71,32 @@ export function buildManifest(broadcast, env = {}) {
     deploymentTransactions[key] = tx?.transactionHash ?? null;
   }
 
+  // Distinct contracts cannot share one address; a duplicate means the
+  // broadcast does not describe this deployment.
+  const seenAddresses = new Map();
+  for (const [key, address] of Object.entries(contracts)) {
+    if (address === null) continue;
+    const lower = address.toLowerCase();
+    if (seenAddresses.has(lower)) {
+      throw new Error(
+        `Duplicate contract address ${address} for ${seenAddresses.get(lower)} and ${key}`,
+      );
+    }
+    seenAddresses.set(lower, key);
+  }
+
   const deployer = transactions[0]?.transaction?.from ?? null;
+  if (deployer !== null && !ADDRESS_RE.test(deployer)) {
+    throw new Error(`Invalid deployer address: ${deployer}`);
+  }
   const owner = envValue(env, "OWNER") ?? deployer;
   const treasury = envValue(env, "TREASURY") ?? envValue(env, "OWNER") ?? deployer;
   for (const [label, value] of [["owner", owner], ["treasury", treasury]]) {
     if (value !== null && !ADDRESS_RE.test(value)) {
       throw new Error(`Invalid ${label} address: ${value}`);
+    }
+    if (value !== null && /^0x0{40}$/i.test(value)) {
+      throw new Error(`Invalid ${label} address: zero address`);
     }
   }
   const now = new Date();

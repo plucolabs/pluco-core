@@ -73,6 +73,9 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     mapping(address => uint256) public credits;
     mapping(uint256 => bool) public mintedToken;
 
+    /// @notice Collection-level metadata URI, read via contractURI().
+    string private _contractURI;
+
     event RangeReserved(
         uint256 indexed rangeId,
         bytes32 indexed voucherHash,
@@ -100,6 +103,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     event RoyaltySet(uint96 royaltyBps);
     event Withdrawn(address indexed account, uint256 amount);
     event WithdrawnTo(address indexed account, address indexed recipient, uint256 amount);
+    event ContractURIUpdated(string uri);
 
     error ZeroAddress();
     error FeeTooHigh();
@@ -132,6 +136,7 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     error TokenURITooLong();
     error RenounceDisabled();
     error BatchTooLarge();
+    error ContractURITooLong();
 
     constructor(
         string memory name_,
@@ -359,6 +364,19 @@ contract PlucoStorefront is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         address creator = tokenCreator[tokenId];
         if (creator == address(0)) creator = owner();
         return (creator, Math.mulDiv(salePrice, royaltyBps, 10_000));
+    }
+
+    /// @notice Collection-level metadata URI (name, description, image, banner),
+    ///         mirroring {PlucoCollection} so marketplaces can render the
+    ///         storefront collection page.
+    function contractURI() public view returns (string memory) {
+        return _contractURI;
+    }
+
+    function setContractURI(string calldata uri) external onlyOwner {
+        if (bytes(uri).length > 512) revert ContractURITooLong();
+        _contractURI = uri;
+        emit ContractURIUpdated(uri);
     }
 
     function tokenURI(uint256 tokenId) public view override(ERC721, ERC721URIStorage) returns (string memory) {

@@ -29,9 +29,13 @@ contract EncodeVoucher is Script {
         if (voucher.rangeStart > type(uint128).max) revert EnvOutOfRange("VOUCHER_RANGE_START");
         if (voucher.rangeEnd > type(uint128).max) revert EnvOutOfRange("VOUCHER_RANGE_END");
         if (voucher.creator == address(0)) revert EnvOutOfRange("VOUCHER_CREATOR");
+        // reserve() rejects a zero price; do not log a digest for a
+        // voucher that can never be reserved.
+        if (voucher.price == 0) revert EnvOutOfRange("VOUCHER_PRICE_WEI");
 
         uint256 chainId = block.chainid;
         address storefront = vm.envAddress("STOREFRONT_ADDRESS");
+        if (storefront == address(0)) revert EnvOutOfRange("STOREFRONT_ADDRESS");
         bytes32 separator = PlucoVoucherLib.domainSeparator(
             PlucoVoucherLib.DOMAIN_NAME, PlucoVoucherLib.DOMAIN_VERSION, chainId, storefront
         );

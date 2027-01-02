@@ -27,7 +27,9 @@ import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
  *           owner is the creator, so a mutable fee would let every creator
  *           zero or redirect the protocol's primary-mint fee. Factory fee
  *           changes apply to collections created afterwards only.
- *         - Default royalty is capped at 2_000 bps (20%).
+ *         - Default royalty is capped at 2_000 bps (20%). `royaltyInfo`
+ *           returns (address(0), 0) for unminted token ids (mirroring
+ *           {PlucoStorefront}) and never overflows on huge sale prices.
  *         - Provenance can be committed exactly once.
  */
 contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, ReentrancyGuardTransient {
@@ -54,6 +56,12 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     address public immutable treasury;
     /// @notice Protocol fee in bps, fixed at deploy (see contract docs).
     uint96 public immutable feeBps;
+
+    /// @notice EIP-2981 default royalty receiver/bps (source of truth for
+    ///         `royaltyInfo`; tracked here so a zero receiver with 0 bps is
+    ///         a valid "no royalty" state and amounts use `Math.mulDiv`).
+    address public royaltyReceiver;
+    uint96 public royaltyBps;
 
     mapping(address => uint256) public mintedBy;
     /// @notice Withdrawable protocol-fee credits (pull pattern).
@@ -82,6 +90,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     error EmptySymbol();
     error FeeTooHigh();
     error RoyaltyTooHigh();
+    error InvalidRoyaltyReceiver();
     error EmptyTokenURI();
     error EmptyBatch();
     error ProvenanceAlreadyCommitted();
@@ -121,7 +130,7 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
         maxPerWallet = maxPerWallet_ == 0 ? maxSupply_ : maxPerWallet_;
         treasury = treasury_;
         feeBps = feeBps_;
-        _setDefaultRoyalty(royaltyReceiver_, royaltyBps_);
+        _applyDefaultRoyalty(royaltyReceiver_, royaltyBps_);
         emit DefaultRoyaltyUpdated(royaltyReceiver_, royaltyBps_);
     }
 
@@ -213,10 +222,37 @@ contract PlucoCollection is ERC721, ERC721URIStorage, ERC2981, Ownable, Reentran
     }
 
     /// @notice Update the EIP-2981 default royalty, capped at 2_000 bps (owner only).
+    /// @dev `(address(0), 0)` clears the royalty; a zero receiver with a
+    ///      non-zero bps reverts instead of silently burning royalties.
     function setDefaultRoyalty(address receiver, uint96 feeNumerator) external onlyOwner {
-        if (feeNumerator > MAX_ROYALTY_BPS) revert RoyaltyTooHigh();
-        _setDefaultRoyalty(receiver, feeNumerator);
+        _applyDefaultRoyalty(receiver, feeNumerator);
         emit DefaultRoyaltyUpdated(receiver, feeNumerator);
+    }
+
+    function _applyDefaultRoyalty(address receiver, uint96 feeNumerator) private {
+        if (feeNumerator > MAX_ROYALTY_BPS) revert RoyaltyTooHigh();
+        if (receiver == address(0) && feeNumerator != 0) revert InvalidRoyaltyReceiver();
+        royaltyReceiver = receiver;
+        royaltyBps = feeNumerator;
+        // Keep the ERC2981 base storage in sync for any super call path;
+        // it rejects a zero receiver, hence the address(this)/0 placeholder
+        // for the cleared state (amount is 0 either way).
+        _setDefaultRoyalty(receiver == address(0) ? address(this) : receiver, feeNumerator);
+    }
+
+    /// @notice EIP-2981 royalty for `tokenId`; (address(0), 0) when unminted.
+    /// @dev Token ids are sequential from 1 with no burn, so
+    ///      `1 <= tokenId <= totalMinted` is exact existence. `Math.mulDiv`
+    ///      keeps huge sale prices from overflowing (the ERC2981 base
+    ///      multiplies directly and would revert).
+    function royaltyInfo(uint256 tokenId, uint256 salePrice)
+        public
+        view
+        override(ERC2981)
+        returns (address receiver, uint256 royaltyAmount)
+    {
+        if (tokenId == 0 || tokenId > totalMinted) return (address(0), 0);
+        return (royaltyReceiver, Math.mulDiv(salePrice, royaltyBps, 10_000));
     }
 
     /// @notice Withdraw the caller's accrued protocol-fee credits.

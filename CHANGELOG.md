@@ -63,6 +63,21 @@ contracts moved to `legacy/` for bytecode verification only.
   launch defaults to 10 per wallet, pre-validates lengths before deploy
   gas, and gains `collectionsPage`; storefront voucher invalidation
   batch capped at 256. ABI changes: SDK/indexer must re-align.
+- Full comb (2027-01-02): collection `royaltyInfo` returns zero for
+  unminted ids (mirroring the storefront), never overflows on huge sale
+  prices (`Math.mulDiv`), exposes `royaltyReceiver`/`royaltyBps`, and
+  accepts `(address(0), 0)` as "no royalty" while rejecting a zero
+  receiver with non-zero bps; registry `setNameCategory` emits a
+  dedicated `CollectionNameCategoryUpdated` event (plus the existing
+  metadata refresh signal); storefront gains `contractURI`/
+  `setContractURI`; marketplace offers on a zero-owner (nonexistent)
+  token revert instead of escrowing against an unsettleable id. Deploy
+  hardening: `STOREFRONT_MAX_RANGE_SIZE` > 1_000 and a malformed
+  `WRITE_MANIFEST` are rejected before broadcast (script + shell),
+  preflight cross-checks range size against max supply and name/symbol
+  byte caps, `EncodeVoucher` rejects zero price/storefront, and the
+  manifest rebuild rejects zero owner/treasury, duplicate contract
+  addresses and a malformed deployer. Gas snapshot regenerated.
 - Folded in: `packages/types` (`@plucolabs/pluco-types`), unified
   `script/Deploy.s.sol` + `docs/DEPLOY.md` runbook, manifest/verify
   scripts. Removed the broken `art/` deploy scripts and placeholder

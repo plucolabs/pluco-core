@@ -80,6 +80,12 @@ contract PlucoFactoryTest is Test {
         assertEq(collection.maxPerWallet(), 2);
         assertEq(collection.totalMinted(), 0);
         assertEq(collection.contractURI(), "ipfs://collection.json");
+        // Royalty terms are recorded at launch; royaltyInfo reports them
+        // once token 1 exists (unminted ids report zero).
+        assertEq(collection.royaltyReceiver(), creator);
+        assertEq(collection.royaltyBps(), 1_000);
+        vm.prank(creator);
+        collection.ownerMint(creator, "ipfs://piece-1");
         (address receiver, uint256 royalty) = IERC2981(created).royaltyInfo(1, 1 ether);
         assertEq(receiver, creator);
         assertEq(royalty, 0.1 ether);

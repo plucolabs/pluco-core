@@ -330,7 +330,10 @@ contract PlucoMarketplace is Ownable, ReentrancyGuardTransient, Pausable {
     {
         if (expiresAt <= block.timestamp) revert InvalidExpiry();
         if (!registry.isActive(collection)) revert NotRegistered();
-        if (_ownerOf(collection, tokenId) == msg.sender) revert NotOwnerOfToken();
+        address currentOwner = _ownerOf(collection, tokenId);
+        // A zero owner means the token does not exist (a conforming ERC-721
+        // reverts in ownerOf instead); escrowing against it can never settle.
+        if (currentOwner == address(0) || currentOwner == msg.sender) revert NotOwnerOfToken();
         offerId = ++offerCount;
         offers[offerId] = Offer(msg.sender, collection, tokenId, amount, paymentToken, expiresAt, true);
         _offersByToken[collection][tokenId].push(offerId);

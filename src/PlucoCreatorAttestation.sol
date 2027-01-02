@@ -12,7 +12,6 @@ import { IERC165 } from "@openzeppelin/contracts/utils/introspection/IERC165.sol
 ///      There is no admin override: only the creator can revoke their own claim.
 contract PlucoCreatorAttestation is EIP712 {
     bytes4 private constant ERC721_INTERFACE_ID = 0x80ac58cd;
-    bytes4 private constant ERC1271_MAGIC_VALUE = 0x1626ba7e;
 
     /// @notice Use this token ID to scope a claim to the collection as a whole.
     uint256 public constant COLLECTION_WIDE = type(uint256).max;
